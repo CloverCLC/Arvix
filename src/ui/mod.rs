@@ -73,6 +73,8 @@ enum Act {
     Month(String),
     Page(Page),
     Heat(&'static str),
+    HeatYear(bool),
+    MonthPicker(bool),
     BySource(bool),
     Monthly(bool),
     Pick(Option<Pick>),
@@ -127,6 +129,10 @@ pub struct Arvix {
     day: Option<String>,
     page: Page,
     heat: &'static str,
+    heat_year: bool,
+    month_open: bool,
+    /// The year the month picker shows; shared with the popover, whose arrows change it.
+    picker_year: Rc<Cell<i32>>,
     by_source: bool,
     monthly: bool,
     source: Option<&'static str>,
@@ -188,6 +194,9 @@ impl Arvix {
             day: None,
             page: Page::Calendar,
             heat: "支出",
+            heat_year: false,
+            month_open: false,
+            picker_year: Rc::default(),
             by_source: false,
             monthly: false,
             source: None,
@@ -377,6 +386,13 @@ impl Arvix {
                         self.page = Page::Calendar;
                     }
                 }
+                self.month_open = false;
+            }
+            Act::MonthPicker(open) => {
+                self.month_open = open;
+                if open {
+                    self.picker_year.set(self.month[..4].parse().unwrap_or(2000));
+                }
             }
             Act::Page(page) => {
                 self.page = page;
@@ -391,6 +407,7 @@ impl Arvix {
                 self.pick = None;
                 self.kind = None;
             }
+            Act::HeatYear(y) => self.heat_year = y,
             Act::BySource(b) => {
                 self.by_source = b;
                 self.pick = None;
@@ -561,7 +578,7 @@ impl Arvix {
                                             .gap(gap)
                                             .flex_1()
                                             .min_w_0()
-                                            .child(self.calendar(&v, tx))
+                                            .child(self.calendar(&v, main, tx))
                                             .child(self.bars(&v, 170., main, tx)),
                                     )
                                     .child(

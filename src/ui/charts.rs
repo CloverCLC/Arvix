@@ -1,7 +1,7 @@
 //! Dashboard panels: metric cards, calendar heatmap, bar chart, donut chart and tables.
 
 use crate::ledger::Row;
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, Days, NaiveDate};
 use gpui::{
     AnyElement, Bounds, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseMoveEvent, ParentElement, PathBuilder, Pixels, Point, StatefulInteractiveElement, Styled,
@@ -123,7 +123,7 @@ impl Arvix {
     pub(super) fn metrics(&self, v: &View) -> impl IntoElement {
         let p = self.pal;
         let names = ["支出", "收入", "退款", "净额", "流水"];
-        let tints = [p.expense, p.income, p.refund, p.purple, p.pink];
+        let tints = [p.expense, p.income, p.refund, p.purple, p.blue];
         let series: Vec<&(String, Sum)> = v
             .days
             .iter()
@@ -230,7 +230,9 @@ impl Arvix {
             }))
     }
 
-    pub(super) fn calendar(&self, v: &View, tx: &Tx) -> impl IntoElement {
+    /// The month's days as a calendar, or the year's as a GitHub-style grid of
+    /// weeks. `width` is the card's width.
+    pub(super) fn calendar(&self, v: &View, width: f32, tx: &Tx) -> impl IntoElement {
         let p = self.pal;
         let income = self.heat == "收入";
         let palette = p.heat[usize::from(income)];
@@ -265,8 +267,6 @@ impl Arvix {
                             p.muted.opacity(0.55)
                         } else if level >= 4 {
                             white()
-                        } else if !p.dark && income {
-                            hex(0x105b4a)
                         } else {
                             p.ink
                         };
@@ -330,7 +330,34 @@ impl Arvix {
             }
             grid = grid.child(week);
         }
+        let body = if self.heat_year {
+            self.year_grid(width, &palette, tx).into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(div().flex().gap(px(5.)).children(
+                    ["一", "二", "三", "四", "五", "六", "日"].map(|d| {
+                        div()
+                            .flex_1()
+                            .flex()
+                            .justify_center()
+                            .text_size(px(12.5))
+                            .text_color(p.muted)
+                            .child(format!("周{d}"))
+                    }),
+                ))
+                .child(grid)
+                .into_any_element()
+        };
+        let scope = match (&self.day, self.heat_year) {
+            (Some(d), _) => d.clone(),
+            (None, true) => format!("{}年", &self.month[..4]),
+            (None, false) => self.month.clone(),
+        };
         let heat_tx = tx.clone();
+        let span_tx = tx.clone();
         super::widgets::card(&p)
             .child(
                 div()
@@ -338,12 +365,15 @@ impl Arvix {
                     .items_center()
                     .gap(px(10.))
                     .child(title(&p, "收支热力图"))
-                    .child(muted(
-                        &p,
-                        self.day.clone().unwrap_or_else(|| self.month.clone()),
-                        13.,
-                    ))
+                    .child(muted(&p, scope, 13.))
                     .child(div().flex_1())
+                    .child(seg(
+                        "heat-span",
+                        &p,
+                        &["按月", "按年"],
+                        usize::from(self.heat_year),
+                        move |i, window, cx| span_tx.send(Act::HeatYear(i == 1), window, cx),
+                    ))
                     .child(seg(
                         "heat",
                         &p,
@@ -354,32 +384,139 @@ impl Arvix {
                         },
                     )),
             )
-            .child(
-                div().flex().gap(px(5.)).children(
-                    ["一", "二", "三", "四", "五", "六", "日"].map(|d| {
-                        div()
-                            .flex_1()
-                            .flex()
-                            .justify_center()
-                            .text_size(px(12.5))
-                            .text_color(p.muted)
-                            .child(format!("周{d}"))
-                    }),
-                ),
-            )
-            .child(grid)
+            .child(body)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(4.))
                     .child(
-                        muted(&p, "点击日期查看当天收支，再点一次返回整月", 12.5)
-                            .flex_1(),
+                        muted(
+                            &p,
+                            if self.heat_year {
+                                "点击日期查看当天收支"
+                            } else {
+                                "点击日期查看当天收支，再点一次返回整月"
+                            },
+                            12.5,
+                        )
+                        .flex_1(),
                     )
                     .child(muted(&p, format!("{}少", self.heat), 12.))
                     .children(palette[1..].iter().map(|c| swatch(*c)))
                     .child(muted(&p, "多", 12.)),
+            )
+    }
+
+    fn year_grid(&self, width: f32, palette: &[Hsla; 6], tx: &Tx) -> Div {
+        let p = self.pal;
+        let prefix = &self.month[..4];
+        let year: i32 = prefix.parse().unwrap_or(2000);
+        let jan1 = NaiveDate::from_ymd_opt(year, 1, 1).unwrap();
+        let days = (NaiveDate::from_ymd_opt(year + 1, 1, 1).unwrap() - jan1).num_days() as usize;
+        let mut sums = vec![Sum::default(); days];
+        for r in &self.report.rows {
+            if r.time.starts_with(prefix)
+                && self.src_ok(r)
+                && let (Ok(m), Ok(d)) = (r.time[5..7].parse::<u32>(), r.time[8..10].parse::<u32>())
+                && let Some(date) = NaiveDate::from_ymd_opt(year, m, d)
+            {
+                sums[date.ordinal0() as usize].add(r);
+            }
+        }
+        let mut vals: Vec<i64> = sums
+            .iter()
+            .map(|s| s.get(self.heat))
+            .filter(|x| *x > 0)
+            .collect();
+        vals.sort_unstable();
+        let offset = jan1.weekday().num_days_from_monday() as usize;
+        let weeks = (offset + days).div_ceil(7);
+        let gap = 3.;
+        let label_w = 24.;
+        let cell = ((width - 28. - label_w) / weeks as f32 - gap)
+            .floor()
+            .clamp(8., 22.);
+        let step = cell + gap;
+        let accent = p.accent.opacity(0.7);
+        let mut columns = Vec::with_capacity(weeks);
+        for w in 0..weeks {
+            let mut column = div().flex().flex_col().gap(px(gap));
+            for d in 0..7 {
+                let Some(i) = (w * 7 + d).checked_sub(offset).filter(|i| *i < days) else {
+                    column = column.child(div().size(px(cell)));
+                    continue;
+                };
+                let key = (jan1 + Days::new(i as u64)).format("%Y-%m-%d").to_string();
+                let s = &sums[i];
+                let disabled = key < self.start || key > self.end;
+                let val = s.get(self.heat);
+                let level = if val > 0 {
+                    (5 * vals.partition_point(|x| *x <= val)).div_ceil(vals.len())
+                } else {
+                    0
+                };
+                let selected = self.day.as_deref() == Some(key.as_str());
+                column = column.child(
+                    div()
+                        .id(("year-day", i))
+                        .size(px(cell))
+                        .rounded(px(3.))
+                        .bg(if disabled { p.track } else { palette[level] })
+                        .when(selected, |d| d.border_2().border_color(p.ink))
+                        .tooltip(tip(if disabled {
+                            format!("{key}\n超出已导入的日期范围")
+                        } else {
+                            sum_tip(&key, s)
+                        }))
+                        .when(!disabled, |d| {
+                            d.cursor_pointer()
+                                .hover(move |s| s.border_1().border_color(accent))
+                                .on_click(tx.click(Act::Day(key.clone())))
+                        }),
+                );
+            }
+            columns.push(column);
+        }
+        let months = (1..=12).map(|m| {
+            let first = NaiveDate::from_ymd_opt(year, m, 1).unwrap();
+            let col = (offset + first.ordinal0() as usize) / 7;
+            div()
+                .absolute()
+                .top_0()
+                .left(px(label_w + col as f32 * step))
+                .text_size(px(12.))
+                .text_color(p.muted)
+                .whitespace_nowrap()
+                .child(format!("{m}月"))
+        });
+        let weekdays = ["一", "", "三", "", "五", "", ""].map(|d| {
+            div()
+                .h(px(cell))
+                .flex()
+                .items_center()
+                .text_size(px(11.))
+                .text_color(p.muted)
+                .child(d)
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(div().relative().h(px(17.)).children(months))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(gap))
+                    .child(
+                        div()
+                            .w(px(label_w - gap))
+                            .flex()
+                            .flex_col()
+                            .gap(px(gap))
+                            .children(weekdays),
+                    )
+                    .children(columns),
             )
     }
 

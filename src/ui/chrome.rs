@@ -13,13 +13,15 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div, img,
     prelude::FluentBuilder, px,
 };
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::Input;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_component::Icon;
+use gpui_component::popover::Popover;
+use gpui_component::{Disableable, Icon};
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
-use super::widgets::{button, clip, link, tip};
+use super::widgets::{clip, link, tip};
 use super::{Act, Arvix, PAGES, Page, Tx};
 
 const ICO: &[u8] = include_bytes!("../../icon.ico");
@@ -117,7 +119,7 @@ impl Arvix {
     ) -> impl IntoElement {
         let p = self.pal;
         let width = f32::from(window.viewport_size().width);
-        let search_w = (width * 0.30).clamp(240., 480.);
+        let search_w = (width * 0.36).clamp(320., 560.);
         let has_data = !self.report.rows.is_empty();
         let maximized = window.is_maximized();
         let caption = |id: &'static str| {
@@ -176,7 +178,9 @@ impl Arvix {
             .prefix(icon("icons/search.svg").text_color(p.muted))
             .when(self.query.is_empty(), |i| i.suffix(kbd))
             .cleanable(true)
-            .disabled(!has_data);
+            .disabled(!has_data)
+            .h(px(36.))
+            .text_size(px(14.));
         div()
             .id("title-bar")
             .relative()
@@ -191,10 +195,15 @@ impl Arvix {
                     .window_control_area(WindowControlArea::Drag)
                     .flex()
                     .items_center()
-                    .pl(px(16.))
+                    .pl(px(14.))
                     .gap(px(10.))
-                    .child(img(logo(20)).size(px(20.)).flex_shrink_0())
-                    .child(div().text_size(px(14.)).child("Arvix")),
+                    .child(img(logo(28)).size(px(28.)).flex_shrink_0())
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("Arvix"),
+                    ),
             )
             .child(
                 div()
@@ -294,9 +303,14 @@ impl Arvix {
             right = right.child(div().w(px(4.)));
         }
         right = right.child(
-            button("import", &p, "＋ 导入账单", true)
-                .tooltip(tip("选择账单文件（Ctrl+O），也可以直接拖进窗口"))
-                .on_click(tx.click(Act::Import)),
+            div().occlude().child(
+                Button::new("import")
+                    .primary()
+                    .icon(icon("icons/plus.svg"))
+                    .label("导入账单")
+                    .tooltip("选择账单文件（Ctrl+O），也可以直接拖进窗口")
+                    .on_click(tx.click(Act::Import)),
+            ),
         );
         div()
             .id("page-bar")
@@ -314,71 +328,101 @@ impl Arvix {
             .child(right)
     }
 
+    /// Steps to the previous or next month with data, around a button that
+    /// opens a year page of month cells.
     fn month_picker(&self, tx: &Tx) -> impl IntoElement {
-        let p = self.pal;
         let idx = self
             .months
             .iter()
             .position(|m| *m == self.month)
             .unwrap_or(0);
         let step = |id: &'static str, path: &'static str, target: Option<&String>, hint: &'static str| {
-            let ok = target.is_some();
-            div()
-                .id(id)
-                .occlude()
-                .size(px(30.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(5.))
-                .border_1()
-                .border_color(p.line)
-                .bg(p.control)
-                .text_color(if ok { p.ink } else { p.faint })
-                .child(icon(path))
-                .when_some(target.cloned(), |d, m| {
-                    d.cursor_pointer()
-                        .hover(move |s| s.bg(p.hover))
-                        .tooltip(tip(hint))
-                        .on_click(tx.click(Act::Month(m)))
-                })
+            div().occlude().child(
+                Button::new(id)
+                    .outline()
+                    .icon(icon(path))
+                    .tooltip(hint)
+                    .disabled(target.is_none())
+                    .when_some(target.cloned(), |b, m| b.on_click(tx.click(Act::Month(m)))),
+            )
         };
-        let months = self.months.clone();
+        let months: Rc<Vec<String>> = Rc::new(self.months.clone());
         let current = self.month.clone();
-        let menu_tx = tx.clone();
+        let year = self.picker_year.clone();
+        let (pick_tx, open_tx) = (tx.clone(), tx.clone());
         let label = format!("{}年{}月", &self.month[..4], &self.month[5..]);
+        let popover = Popover::new("month-popover")
+            .open(self.month_open)
+            .on_open_change(move |open, window, cx| {
+                open_tx.send(Act::MonthPicker(*open), window, cx)
+            })
+            .trigger(
+                Button::new("month")
+                    .outline()
+                    .icon(icon("icons/calendar.svg"))
+                    .label(label)
+                    .dropdown_caret(true),
+            )
+            .content(move |_, _, cx| {
+                let y = year.get();
+                let first = months.first().map_or(y, |m| m[..4].parse().unwrap_or(y));
+                let last = months.last().map_or(y, |m| m[..4].parse().unwrap_or(y));
+                let shift = |id: &'static str, path: &'static str, to: i32, ok: bool| {
+                    let year = year.clone();
+                    Button::new(id)
+                        .ghost()
+                        .icon(icon(path))
+                        .disabled(!ok)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            year.set(to);
+                            cx.notify();
+                        }))
+                };
+                let cells = (1..=12).map(|m| {
+                    let key = format!("{y}-{m:02}");
+                    let has = months.contains(&key);
+                    let tx = pick_tx.clone();
+                    let b = Button::new(("pick-month", m as usize)).label(format!("{m}月")).w_full();
+                    let b = if key == current { b.primary() } else { b.ghost() };
+                    div().w(px(76.)).child(
+                        b.disabled(!has)
+                            .on_click(move |_, window, cx| tx.send(Act::Month(key.clone()), window, cx)),
+                    )
+                });
+                div()
+                    .w(px(244.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .child(shift("prev-year", "icons/chevron-left.svg", y - 1, y > first))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .justify_center()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(format!("{y}年")),
+                            )
+                            .child(shift("next-year", "icons/chevron-right.svg", y + 1, y < last)),
+                    )
+                    .child(div().flex().flex_wrap().gap(px(8.)).children(cells))
+            });
         div()
             .flex()
             .items_center()
-            .gap(px(4.))
+            .gap(px(6.))
             .child(step(
                 "prev-month",
                 "icons/chevron-left.svg",
                 idx.checked_sub(1).and_then(|i| self.months.get(i)),
                 "上个月",
             ))
-            .child(
-                div().occlude().child(
-                    Button::new("month")
-                        .outline()
-                        .label(label)
-                        .dropdown_caret(true)
-                        .dropdown_menu(move |mut menu, _, _| {
-                            for m in months.iter().rev() {
-                                let tx = menu_tx.clone();
-                                let key = m.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new(format!("{}年{}月", &m[..4], &m[5..]))
-                                        .checked(*m == current)
-                                        .on_click(move |_, window, cx| {
-                                            tx.send(Act::Month(key.clone()), window, cx)
-                                        }),
-                                );
-                            }
-                            menu.max_h(px(420.)).scrollable(true)
-                        }),
-                ),
-            )
+            .child(div().occlude().child(popover))
             .child(step(
                 "next-month",
                 "icons/chevron-right.svg",

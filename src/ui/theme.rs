@@ -16,7 +16,6 @@ pub struct Pal {
     pub line: Hsla,
     pub ink: Hsla,
     pub muted: Hsla,
-    pub faint: Hsla,
     pub accent: Hsla,
     pub on_accent: Hsla,
     pub link: Hsla,
@@ -24,7 +23,7 @@ pub struct Pal {
     pub expense: Hsla,
     pub refund: Hsla,
     pub purple: Hsla,
-    pub pink: Hsla,
+    pub blue: Hsla,
     pub danger: Hsla,
     pub on_danger: Hsla,
     pub hover: Hsla,
@@ -35,7 +34,8 @@ pub struct Pal {
 }
 
 /// Argus `resources/theme.json`, with its translucent layers flattened onto
-/// the window background.
+/// the window background. Income is red and expense green, as Chinese
+/// statements show them; `heat` holds the expense and income ramps.
 pub fn pal(dark: bool) -> Pal {
     let h = |a: [u32; 6]| a.map(hex);
     if dark {
@@ -46,15 +46,14 @@ pub fn pal(dark: bool) -> Pal {
             line: hex(0x383838),
             ink: hex(0xf1f2f6),
             muted: hex(0xa9adbb),
-            faint: hex(0x6f7380),
             accent: hex(0x4cc2ff),
             on_accent: hex(0x00213b),
             link: hex(0x4cc2ff),
-            income: hex(0x4fd18b),
-            expense: hex(0x46cff4),
+            income: hex(0xff6b6b),
+            expense: hex(0x4fd18b),
             refund: hex(0xf4b446),
             purple: hex(0x9b8cff),
-            pink: hex(0xff7aa8),
+            blue: hex(0x46cff4),
             danger: hex(0xc42b1c),
             on_danger: hex(0xffffff),
             hover: hex(0x313131),
@@ -62,8 +61,8 @@ pub fn pal(dark: bool) -> Pal {
             track: hex(0x2c2c2c),
             control: hex(0x2f2f2f),
             heat: [
-                h([0x303234, 0x1f3d4c, 0x17506a, 0x0b6489, 0x0a7aa6, 0x1695c4]),
                 h([0x303234, 0x22402f, 0x1c553c, 0x186b4a, 0x1a8258, 0x22a06b]),
+                h([0x303234, 0x482a2a, 0x633130, 0x873a36, 0xb0443d, 0xd9534a]),
             ],
         }
     } else {
@@ -74,15 +73,14 @@ pub fn pal(dark: bool) -> Pal {
             line: hex(0xe3e3e3),
             ink: hex(0x1b1c22),
             muted: hex(0x5b5f6d),
-            faint: hex(0x8e92a0),
             accent: hex(0x0067c0),
             on_accent: hex(0xffffff),
             link: hex(0x0067c0),
-            income: hex(0x1f9d55),
-            expense: hex(0x0a8bbd),
+            income: hex(0xd13438),
+            expense: hex(0x1f9d55),
             refund: hex(0xc27a00),
             purple: hex(0x6a52ec),
-            pink: hex(0xd6336c),
+            blue: hex(0x0a8bbd),
             danger: hex(0xc42b1c),
             on_danger: hex(0xffffff),
             hover: hex(0xececec),
@@ -90,8 +88,8 @@ pub fn pal(dark: bool) -> Pal {
             track: hex(0xf0f0f0),
             control: hex(0xffffff),
             heat: [
-                h([0xf0f0f0, 0xdcedf6, 0xb3dcee, 0x76c0e0, 0x0a8bbd, 0x06648a]),
                 h([0xf0f0f0, 0xdcf1e3, 0xb4e2c4, 0x79c998, 0x1f9d55, 0x15703c]),
+                h([0xf0f0f0, 0xfbe3e1, 0xf5bdb8, 0xec8a82, 0xd13438, 0xa4262c]),
             ],
         }
     }
