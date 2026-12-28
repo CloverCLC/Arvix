@@ -2,10 +2,12 @@
 //! and the welcome page shown before anything is imported.
 
 use crate::ledger::Row;
+use crate::store::{self, Origin};
 use gpui::{
     Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, img, px,
+    StatefulInteractiveElement, Styled, div, img, prelude::FluentBuilder, px,
 };
+use gpui_component::Icon;
 
 use super::chrome::logo;
 use super::theme::{Appearance, Pal};
@@ -27,26 +29,57 @@ impl Arvix {
         let p = self.pal;
         let rep = &self.report;
         let paired = rep.rows.iter().filter(|r| r.kind == "重复").count();
-        let mut panel = div().flex().flex_col().gap(px(6.)).child(format!(
-            "已保存 {} 份账单 · {} 条流水 · 跨文件重复 {} 条已忽略 · 银行配对 {} 条",
-            rep.files.len(),
-            rep.rows.len(),
-            rep.duplicates,
-            paired
-        ));
+        let open = self.data_open;
+        let head = div()
+            .id("data-toggle")
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .cursor_pointer()
+            .on_click(tx.click(Act::DataOpen(!open)))
+            .child(
+                Icon::empty()
+                    .path(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" })
+                    .size(px(14.))
+                    .text_color(p.muted),
+            )
+            .child(div().flex_1().min_w_0().child(format!(
+                "已保存 {} 份账单 · {} 条流水 · 跨文件重复 {} 条已忽略 · 银行配对 {} 条",
+                rep.files.len(),
+                rep.rows.len(),
+                rep.duplicates,
+                paired
+            )))
+            .child(muted(
+                &p,
+                if open { "收起".to_owned() } else { format!("展开 {} 份账单", rep.files.len()) },
+                12.5,
+            ));
+        let mut panel = div().flex().flex_col().gap(px(6.)).child(head);
         if let Some(store) = &self.store {
+            let small = |id: &'static str, text: &'static str, act: Act| {
+                link(id, &p, text).text_size(px(12.5)).on_click(tx.click(act))
+            };
+            let movable = store.origin != Origin::Env;
+            let at_default = store::default_root().is_none_or(|d| d == store.root);
             panel = panel.child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.))
-                    .child(muted(&p, format!("保存位置：{}", store.root.display()), 12.5))
+                    .gap(px(12.))
                     .child(
-                        link("open-dir", &p, "打开文件夹")
-                            .text_size(px(12.5))
-                            .on_click(tx.click(Act::OpenDir)),
-                    ),
+                        muted(&p, format!("保存位置：{}", store.root.display()), 12.5).min_w_0(),
+                    )
+                    .child(small("open-dir", "打开文件夹", Act::OpenDir))
+                    .when(movable, |d| d.child(small("move-data", "更改位置", Act::MoveData)))
+                    .when(movable && !at_default, |d| {
+                        d.child(small("default-data", "恢复默认位置", Act::DefaultData))
+                    })
+                    .when(!movable, |d| d.child(muted(&p, "由 ARVIX_HOME 环境变量指定", 12.5))),
             );
+        }
+        if !open {
+            return panel.child(self.data_actions(tx));
         }
         for msg in &rep.skipped {
             panel = panel.child(
@@ -93,6 +126,12 @@ impl Arvix {
         if rep.files.is_empty() && rep.skipped.is_empty() {
             panel = panel.child(muted(&p, "还没有导入任何账单", 13.));
         }
+        panel.child(self.data_actions(tx))
+    }
+
+    fn data_actions(&self, tx: &Tx) -> Div {
+        let p = self.pal;
+        let rep = &self.report;
         let mut clear = div().flex().items_center().gap(px(8.));
         if self.confirm_clear {
             clear = clear
@@ -113,20 +152,18 @@ impl Arvix {
                     .on_click(tx.click(Act::ConfirmClear(true))),
             );
         }
-        panel.child(
-            div()
-                .mt(px(6.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(button("import-files", &p, "＋ 导入账单", true).on_click(tx.click(Act::Import)))
-                .child(
-                    button("import-folder", &p, "导入文件夹", false)
-                        .on_click(tx.click(Act::ImportFolder)),
-                )
-                .child(div().flex_1())
-                .child(clear),
-        )
+        div()
+            .mt(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(button("import-files", &p, "＋ 导入账单", true).on_click(tx.click(Act::Import)))
+            .child(
+                button("import-folder", &p, "导入文件夹", false)
+                    .on_click(tx.click(Act::ImportFolder)),
+            )
+            .child(div().flex_1())
+            .child(clear)
     }
 
     pub(super) fn settings(&self, tx: &Tx, _: &mut Context<Self>) -> impl IntoElement {

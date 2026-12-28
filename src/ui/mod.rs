@@ -88,6 +88,9 @@ enum Act {
     Remove(PathBuf),
     ClearAll,
     OpenDir,
+    DataOpen(bool),
+    MoveData,
+    DefaultData,
     Appearance(Appearance),
     Pin,
     Dismiss,
@@ -147,6 +150,8 @@ pub struct Arvix {
     pinned: bool,
     notice: Option<Notice>,
     confirm_clear: bool,
+    /// Whether settings list the imported files.
+    data_open: bool,
     focus: FocusHandle,
     /// Rows of the transaction list, newest first, as last rendered.
     list: Rc<Vec<usize>>,
@@ -211,6 +216,7 @@ impl Arvix {
             pinned: false,
             notice,
             confirm_clear: false,
+            data_open: false,
             focus,
             list: Rc::default(),
             list_key: String::new(),
@@ -329,6 +335,40 @@ impl Arvix {
             self.reload(was_empty);
         }
         cx.notify();
+    }
+
+    /// Moves the saved data to `to`.
+    fn relocate(&mut self, to: &std::path::Path) {
+        let Some(store) = &mut self.store else { return };
+        self.notice = Some(match store.relocate(to) {
+            Ok(()) => Notice {
+                text: format!("数据已移到 {}，之后都保存在这里", store.root.display()),
+                error: false,
+            },
+            Err(e) => Notice {
+                text: format!("更改保存位置失败：{e:#}"),
+                error: true,
+            },
+        });
+        self.reload(false);
+    }
+
+    /// Asks for a folder to keep the saved data in.
+    fn pick_data_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_parent(window)
+            .set_title("选择数据保存位置");
+        cx.spawn(async move |this, cx| {
+            if let Some(folder) = dialog.pick_folder().await {
+                let path = folder.path().to_path_buf();
+                this.update(cx, |this, cx| {
+                    this.relocate(&path);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// Asks for bill files (or a folder of them) and imports what is picked.
@@ -471,6 +511,13 @@ impl Arvix {
                     });
                     self.confirm_clear = false;
                     self.reload(true);
+                }
+            }
+            Act::DataOpen(open) => self.data_open = open,
+            Act::MoveData => self.pick_data_dir(window, cx),
+            Act::DefaultData => {
+                if let Some(root) = crate::store::default_root() {
+                    self.relocate(&root);
                 }
             }
             Act::OpenDir => {

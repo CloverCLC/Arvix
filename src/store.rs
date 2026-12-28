@@ -7,9 +7,28 @@ use std::{
 
 use crate::ledger;
 
-/// Imported statements live in `%APPDATA%\Arvix\imports\<content hash>\<original name>`.
+/// The data folder made beside the executable when no other is chosen.
+const DATA_DIR: &str = "ArvixData";
+/// Beside the executable; `data=<folder>` names a data folder chosen in settings.
+const CONFIG: &str = "Arvix.ini";
+
+/// Imported statements live in `<root>\imports\<content hash>\<original name>`.
 pub struct Store {
     pub root: PathBuf,
+    /// How `root` was chosen.
+    pub origin: Origin,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// Beside the executable.
+    Default,
+    /// Chosen in settings.
+    Custom,
+    /// `%APPDATA%\Arvix`, when the executable's folder is not writable.
+    AppData,
+    /// The `ARVIX_HOME` environment variable; settings cannot change it.
+    Env,
 }
 
 #[derive(Default)]
@@ -49,26 +68,123 @@ fn collect(path: &Path, paths: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+fn exe_dir() -> Option<PathBuf> {
+    Some(env::current_exe().ok()?.parent()?.to_path_buf())
+}
+
+/// The data folder beside the executable.
+pub fn default_root() -> Option<PathBuf> {
+    Some(exe_dir()?.join(DATA_DIR))
+}
+
+/// The folder named by `Arvix.ini`, if any.
+fn configured() -> Option<PathBuf> {
+    let text = fs::read_to_string(exe_dir()?.join(CONFIG)).ok()?;
+    text.lines()
+        .find_map(|l| l.trim().strip_prefix("data="))
+        .map(|s| PathBuf::from(s.trim()))
+        .filter(|p| !p.as_os_str().is_empty())
+}
+
+/// Where versions before 0.3 kept their data.
+fn legacy_roots() -> Vec<PathBuf> {
+    let Some(base) = env::var_os("APPDATA").map(PathBuf::from) else {
+        return vec![];
+    };
+    vec![base.join("Arvix"), base.join("Daybook")]
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Copies `from` to `to` whole or not at all.
+fn copy_atomic(from: &Path, to: &Path) -> Result<()> {
+    let name = to.file_name().context("无效路径")?.to_string_lossy();
+    let temp = to.with_file_name(format!(".{name}.tmp-{}", process::id()));
+    let _ = fs::remove_dir_all(&temp);
+    copy_dir(from, &temp).inspect_err(|_| {
+        let _ = fs::remove_dir_all(&temp);
+    })?;
+    fs::rename(&temp, to)?;
+    Ok(())
+}
+
 impl Store {
     pub fn open() -> Result<Self> {
-        let root = match env::var_os("ARVIX_HOME") {
-            Some(home) => PathBuf::from(home),
-            None => {
-                let base = env::var_os("APPDATA")
-                    .map(PathBuf::from)
-                    .or_else(|| Some(env::current_exe().ok()?.parent()?.to_path_buf()))
-                    .context("找不到可写的数据目录")?;
-                let root = base.join("Arvix");
-                // Data saved before the rename to Arvix.
-                let legacy = base.join("Daybook");
-                if !root.exists() && legacy.is_dir() {
-                    let _ = fs::rename(&legacy, &root);
-                }
-                root
+        if let Some(home) = env::var_os("ARVIX_HOME") {
+            return Self::at(PathBuf::from(home), Origin::Env);
+        }
+        if let Some(root) = configured() {
+            return Self::at(root, Origin::Custom);
+        }
+        if let Some(root) = default_root() {
+            if !root.exists()
+                && let Some(legacy) = legacy_roots().into_iter().find(|p| p.join("imports").is_dir())
+            {
+                let _ = copy_atomic(&legacy, &root);
             }
-        };
-        fs::create_dir_all(root.join("imports"))?;
-        Ok(Self { root })
+            if let Ok(store) = Self::at(root, Origin::Default) {
+                return Ok(store);
+            }
+        }
+        let root = legacy_roots().into_iter().next().context("找不到可写的数据目录")?;
+        Self::at(root, Origin::AppData)
+    }
+
+    fn at(root: PathBuf, origin: Origin) -> Result<Self> {
+        fs::create_dir_all(root.join("imports"))
+            .with_context(|| format!("无法创建 {}", root.display()))?;
+        Ok(Self { root, origin })
+    }
+
+    /// Moves the saved data to `to` and remembers it for the next start.
+    /// Statements already in `to` are kept; the old copies are removed.
+    pub fn relocate(&mut self, to: &Path) -> Result<()> {
+        ensure!(self.origin != Origin::Env, "数据目录由 ARVIX_HOME 环境变量指定，无法在这里修改");
+        let to = std::path::absolute(to)?;
+        if to == self.root {
+            return Ok(());
+        }
+        ensure!(!to.starts_with(&self.root), "新位置不能在当前数据目录里面");
+        let imports = to.join("imports");
+        fs::create_dir_all(&imports).with_context(|| format!("无法写入 {}", to.display()))?;
+        for dir in fs::read_dir(self.imports())?.flatten() {
+            let target = imports.join(dir.file_name());
+            if !dir.file_name().to_string_lossy().starts_with('.') && !target.exists() {
+                copy_atomic(&dir.path(), &target)?;
+            }
+        }
+        let theme = self.root.join("theme.txt");
+        if theme.is_file() && !to.join("theme.txt").exists() {
+            fs::copy(&theme, to.join("theme.txt"))?;
+        }
+        let config = exe_dir().context("找不到程序所在文件夹")?.join(CONFIG);
+        if Some(&to) == default_root().as_ref() {
+            if config.exists() {
+                fs::remove_file(&config)?;
+            }
+            self.origin = Origin::Default;
+        } else {
+            fs::write(&config, format!("data={}\n", to.display()))
+                .with_context(|| format!("无法保存设置到 {}", config.display()))?;
+            self.origin = Origin::Custom;
+        }
+        let old = std::mem::replace(&mut self.root, to);
+        let _ = fs::remove_dir_all(old.join("imports"));
+        let _ = fs::remove_file(old.join("theme.txt"));
+        let _ = fs::remove_dir(&old);
+        Ok(())
     }
 
     fn imports(&self) -> PathBuf {
@@ -154,5 +270,32 @@ impl Store {
 
     pub fn save_theme(&self, mode: &str) {
         let _ = fs::write(self.root.join("theme.txt"), mode);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relocate_moves_imports_and_remembers_the_folder() {
+        let base = env::temp_dir().join(format!("arvix-relocate-{}", process::id()));
+        let (from, to) = (base.join("from"), base.join("to"));
+        let mut store = Store::at(from.clone(), Origin::Custom).unwrap();
+        fs::create_dir_all(from.join("imports").join("0001")).unwrap();
+        fs::write(from.join("imports").join("0001").join("bill.csv"), "x").unwrap();
+        fs::write(from.join("theme.txt"), "dark").unwrap();
+
+        let moved = store.relocate(&to);
+        let remembered = configured();
+        let _ = fs::remove_file(exe_dir().unwrap().join(CONFIG));
+        moved.unwrap();
+
+        assert_eq!(store.root, to);
+        assert!(to.join("imports").join("0001").join("bill.csv").is_file());
+        assert!(to.join("theme.txt").is_file());
+        assert!(!from.exists());
+        assert_eq!(remembered, Some(to));
+        let _ = fs::remove_dir_all(&base);
     }
 }
