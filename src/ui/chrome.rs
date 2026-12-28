@@ -10,7 +10,7 @@
 use crate::ledger;
 use gpui::{
     Context, Div, FontWeight, Image, ImageFormat, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, WindowControlArea, div, img,
+    SharedString, StatefulInteractiveElement, Styled, Window, WindowControlArea, div, img,
     prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonGroup, ButtonVariants};
@@ -122,6 +122,11 @@ const CAPTION_H: f32 = 32.;
 
 fn icon(path: &'static str) -> Icon {
     Icon::empty().path(path).size(px(14.))
+}
+
+/// A button caption at the tabs' text size; `Button::label` is fixed smaller.
+fn bar_text(text: impl Into<SharedString>) -> Div {
+    div().text_size(px(14.)).whitespace_nowrap().child(text.into())
 }
 
 impl Arvix {
@@ -314,7 +319,7 @@ impl Arvix {
                 let period_tx = tx.clone();
                 let period = |id: &'static str, label: &'static str, on: bool| {
                     Button::new(id)
-                        .label(label)
+                        .child(bar_text(label))
                         .h(px(BAR_H))
                         .selected(on)
                         .when(on, |b| b.bg(p.accent.opacity(0.16)).text_color(p.link))
@@ -341,7 +346,7 @@ impl Arvix {
                 Button::new("import")
                     .primary()
                     .icon(icon("icons/plus.svg"))
-                    .label("导入账单")
+                    .child(bar_text("导入账单"))
                     .h(px(BAR_H))
                     .tooltip("选择账单文件（Ctrl+O），也可以直接拖进窗口")
                     .on_click(tx.click(Act::Import)),
@@ -420,7 +425,7 @@ impl Arvix {
                 Button::new("month")
                     .outline()
                     .icon(icon("icons/calendar.svg"))
-                    .label(label)
+                    .child(bar_text(label))
                     .h(px(BAR_H))
                     .dropdown_caret(true),
             )
@@ -431,7 +436,7 @@ impl Arvix {
                     let cells = (first..=last).map(|y| {
                         let target = month_in_year(&months, y, &current);
                         let tx = pick_tx.clone();
-                        let b = Button::new(("pick-year", y as usize)).label(format!("{y}年")).w_full();
+                        let b = Button::new(("pick-year", y as usize)).child(bar_text(format!("{y}年"))).w_full();
                         let b = if y == this_year { b.primary() } else { b.ghost() };
                         div().w(px(76.)).child(b.disabled(target.is_none()).when_some(
                             target,
@@ -461,7 +466,7 @@ impl Arvix {
                     let key = format!("{y}-{m:02}");
                     let has = months.contains(&key);
                     let tx = pick_tx.clone();
-                    let b = Button::new(("pick-month", m as usize)).label(format!("{m}月")).w_full();
+                    let b = Button::new(("pick-month", m as usize)).child(bar_text(format!("{m}月"))).w_full();
                     let b = if key == current { b.primary() } else { b.ghost() };
                     div().w(px(76.)).child(
                         b.disabled(!has)
@@ -520,7 +525,7 @@ impl Arvix {
         div().occlude().child(
             Button::new("source")
                 .outline()
-                .label(current.unwrap_or("所有来源"))
+                .child(bar_text(current.unwrap_or("所有来源")))
                 .h(px(BAR_H))
                 .dropdown_caret(true)
                 .dropdown_menu(move |mut menu, _, _| {
