@@ -10,7 +10,7 @@ mod widgets;
 
 use crate::ledger::{self, Report, Row};
 use crate::store::Store;
-use chrono::NaiveDate;
+use chrono::{Days, NaiveDate};
 use gpui::{
     App, AppContext, Bounds, ClickEvent, Context, Entity, ExternalPaths, FocusHandle,
     InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, Pixels, Render,
@@ -73,7 +73,7 @@ enum Act {
     Month(String),
     Page(Page),
     Heat(&'static str),
-    HeatYear(bool),
+    Yearly(bool),
     MonthPicker(bool),
     BySource(bool),
     Monthly(bool),
@@ -129,7 +129,8 @@ pub struct Arvix {
     day: Option<String>,
     page: Page,
     heat: &'static str,
-    heat_year: bool,
+    /// Whether the dashboard covers the whole year of `month` rather than the month.
+    yearly: bool,
     month_open: bool,
     /// The year the month picker shows; shared with the popover, whose arrows change it.
     picker_year: Rc<Cell<i32>>,
@@ -194,7 +195,7 @@ impl Arvix {
             day: None,
             page: Page::Calendar,
             heat: "支出",
-            heat_year: false,
+            yearly: false,
             month_open: false,
             picker_year: Rc::default(),
             by_source: false,
@@ -407,7 +408,12 @@ impl Arvix {
                 self.pick = None;
                 self.kind = None;
             }
-            Act::HeatYear(y) => self.heat_year = y,
+            Act::Yearly(y) => {
+                self.yearly = y;
+                self.day = None;
+                self.pick = None;
+                self.kind = None;
+            }
             Act::BySource(b) => {
                 self.by_source = b;
                 self.pick = None;
@@ -498,28 +504,35 @@ impl Arvix {
             self.month[..4].parse::<i32>().unwrap_or(2000),
             self.month[5..7].parse::<u32>().unwrap_or(1),
         );
-        let first = NaiveDate::from_ymd_opt(y, m, 1).unwrap();
-        let next = if m == 12 {
-            NaiveDate::from_ymd_opt(y + 1, 1, 1)
+        let (first, next) = if self.yearly {
+            (NaiveDate::from_ymd_opt(y, 1, 1), NaiveDate::from_ymd_opt(y + 1, 1, 1))
+        } else if m == 12 {
+            (NaiveDate::from_ymd_opt(y, 12, 1), NaiveDate::from_ymd_opt(y + 1, 1, 1))
         } else {
-            NaiveDate::from_ymd_opt(y, m + 1, 1)
-        }
-        .unwrap();
+            (NaiveDate::from_ymd_opt(y, m, 1), NaiveDate::from_ymd_opt(y, m + 1, 1))
+        };
+        let (first, next) = (first.unwrap(), next.unwrap());
         let count = (next - first).num_days() as usize;
-        let mut days: Vec<(String, Sum)> = (1..=count)
-            .map(|d| (format!("{}-{d:02}", self.month), Sum::default()))
+        let mut days: Vec<(String, Sum)> = (0..count)
+            .map(|i| {
+                let date = first + Days::new(i as u64);
+                (date.format("%Y-%m-%d").to_string(), Sum::default())
+            })
             .collect();
         let mut view = vec![];
         let mut sum = Sum::default();
-        let scope = self.day.as_deref().unwrap_or(&self.month);
+        let period = self.period();
+        let scope = self.day.as_deref().unwrap_or(period);
         for (i, r) in rows.iter().enumerate() {
-            if !r.time.starts_with(&self.month) || !self.src_ok(r) {
+            if !r.time.starts_with(period) || !self.src_ok(r) {
                 continue;
             }
-            if let Ok(d) = r.time[8..10].parse::<usize>()
-                && (1..=count).contains(&d)
+            if let (Ok(m), Ok(d)) = (r.time[5..7].parse::<u32>(), r.time[8..10].parse::<u32>())
+                && let Some(date) = NaiveDate::from_ymd_opt(y, m, d)
+                && let Ok(at) = usize::try_from((date - first).num_days())
+                && at < count
             {
-                days[d - 1].1.add(r);
+                days[at].1.add(r);
             }
             if r.time.starts_with(scope) {
                 view.push(i);
@@ -529,8 +542,26 @@ impl Arvix {
         View { view, days, sum }
     }
 
+    /// The prefix of the dates the dashboard covers: `2026` or `2026-12`.
+    fn period(&self) -> &str {
+        if self.yearly { &self.month[..4] } else { &self.month }
+    }
+
     fn scope_word(&self) -> &'static str {
-        if self.day.is_some() { "当日" } else { "本月" }
+        match (self.day.is_some(), self.yearly) {
+            (true, _) => "当日",
+            (false, true) => "本年",
+            (false, false) => "本月",
+        }
+    }
+
+    /// The selected day, year or month, for panel headings.
+    fn scope_label(&self) -> String {
+        match (&self.day, self.yearly) {
+            (Some(d), _) => d.clone(),
+            (None, true) => format!("{}年", &self.month[..4]),
+            (None, false) => self.month.clone(),
+        }
     }
 
     /// The page under the page bar.

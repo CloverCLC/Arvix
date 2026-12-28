@@ -1,7 +1,7 @@
 //! Dashboard panels: metric cards, calendar heatmap, bar chart, donut chart and tables.
 
 use crate::ledger::Row;
-use chrono::{Datelike, Days, NaiveDate};
+use chrono::{Datelike, NaiveDate};
 use gpui::{
     AnyElement, Bounds, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseMoveEvent, ParentElement, PathBuilder, Pixels, Point, StatefulInteractiveElement, Styled,
@@ -124,17 +124,21 @@ impl Arvix {
         let p = self.pal;
         let names = ["支出", "收入", "退款", "净额", "流水"];
         let tints = [p.expense, p.income, p.refund, p.purple, p.blue];
-        let series: Vec<&(String, Sum)> = v
-            .days
-            .iter()
-            .filter(|(k, _)| *k >= self.start && *k <= self.end)
-            .collect();
-        let sel = self
-            .day
-            .as_ref()
-            .and_then(|d| series.iter().position(|(k, _)| k == d));
+        let mut series: Vec<(String, Sum)> = vec![];
+        for (k, s) in v.days.iter().filter(|(k, _)| *k >= self.start && *k <= self.end) {
+            // A year of days is too dense for a sparkline; it shows months.
+            let key = if self.yearly { &k[..7] } else { k.as_str() };
+            match series.last_mut() {
+                Some((last, sum)) if last == key => sum.merge(s),
+                _ => series.push((key.to_owned(), *s)),
+            }
+        }
+        let sel = self.day.as_ref().and_then(|d| {
+            let d = if self.yearly { &d[..7] } else { d.as_str() };
+            series.iter().position(|(k, _)| k == d)
+        });
         div()
-            .h(px(100.))
+            .h(px(132.))
             .flex_shrink_0()
             .flex()
             .bg(p.panel)
@@ -159,7 +163,11 @@ impl Arvix {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .tooltip(tip(format!("{} 每日{name}走势", self.month)))
+                    .tooltip(tip(format!(
+                        "{} 每{}{name}走势",
+                        self.period(),
+                        if self.yearly { "月" } else { "日" }
+                    )))
                     .when(i > 0, |d| {
                         d.child(
                             div()
@@ -176,14 +184,14 @@ impl Arvix {
                             .absolute()
                             .left(px(10.))
                             .right(px(10.))
-                            .bottom(px(8.))
-                            .h(px(32.))
+                            .bottom(px(10.))
+                            .h(px(46.))
                             .child(spark(vals, sel, tint, p.dark)),
                     )
                     .child(
                         div()
                             .absolute()
-                            .top(px(10.))
+                            .top(px(14.))
                             .left(px(16.))
                             .right(px(14.))
                             .flex()
@@ -210,8 +218,8 @@ impl Arvix {
                                     .gap(px(5.))
                                     .child(
                                         div()
-                                            .text_size(px(28.))
-                                            .line_height(px(38.))
+                                            .text_size(px(30.))
+                                            .line_height(px(42.))
                                             .font_family(display())
                                             .font_weight(FontWeight::LIGHT)
                                             .text_color(p.ink)
@@ -243,6 +251,65 @@ impl Arvix {
             .filter(|x| *x > 0)
             .collect();
         vals.sort_unstable();
+        let body = if self.yearly {
+            self.year_grid(v, &vals, width, &palette, tx)
+        } else {
+            self.month_grid(v, &vals, &palette, tx)
+        };
+        let heat_tx = tx.clone();
+        super::widgets::card(&p)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(title(&p, "收支热力图"))
+                    .child(muted(&p, self.scope_label(), 13.))
+                    .child(div().flex_1())
+                    .child(seg(
+                        "heat",
+                        &p,
+                        &["支出", "收入"],
+                        usize::from(income),
+                        move |i, window, cx| {
+                            heat_tx.send(Act::Heat(["支出", "收入"][i]), window, cx)
+                        },
+                    )),
+            )
+            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        muted(
+                            &p,
+                            if self.yearly {
+                                "点击日期查看当天收支，再点一次返回全年"
+                            } else {
+                                "点击日期查看当天收支，再点一次返回整月"
+                            },
+                            12.5,
+                        )
+                        .flex_1(),
+                    )
+                    .child(muted(&p, format!("{}少", self.heat), 12.))
+                    .children(palette[1..].iter().map(|c| swatch(*c)))
+                    .child(muted(&p, "多", 12.)),
+            )
+    }
+
+    fn day_level(vals: &[i64], val: i64) -> usize {
+        if val > 0 {
+            (5 * vals.partition_point(|x| *x <= val)).div_ceil(vals.len())
+        } else {
+            0
+        }
+    }
+
+    fn month_grid(&self, v: &View, vals: &[i64], palette: &[Hsla; 6], tx: &Tx) -> Div {
+        let p = self.pal;
         let first = NaiveDate::parse_from_str(&v.days[0].0, "%Y-%m-%d").unwrap();
         let offset = first.weekday().num_days_from_monday() as usize;
         let rows = (offset + v.days.len()).div_ceil(7);
@@ -257,12 +324,7 @@ impl Arvix {
                         let (key, s) = &v.days[i];
                         let disabled = *key < self.start || *key > self.end;
                         let val = s.get(self.heat);
-                        let level = if val > 0 {
-                            let rank = vals.partition_point(|x| *x <= val);
-                            (5 * rank).div_ceil(vals.len())
-                        } else {
-                            0
-                        };
+                        let level = Self::day_level(vals, val);
                         let color = if disabled {
                             p.muted.opacity(0.55)
                         } else if level >= 4 {
@@ -330,106 +392,30 @@ impl Arvix {
             }
             grid = grid.child(week);
         }
-        let body = if self.heat_year {
-            self.year_grid(width, &palette, tx).into_any_element()
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(div().flex().gap(px(5.)).children(
-                    ["一", "二", "三", "四", "五", "六", "日"].map(|d| {
-                        div()
-                            .flex_1()
-                            .flex()
-                            .justify_center()
-                            .text_size(px(12.5))
-                            .text_color(p.muted)
-                            .child(format!("周{d}"))
-                    }),
-                ))
-                .child(grid)
-                .into_any_element()
-        };
-        let scope = match (&self.day, self.heat_year) {
-            (Some(d), _) => d.clone(),
-            (None, true) => format!("{}年", &self.month[..4]),
-            (None, false) => self.month.clone(),
-        };
-        let heat_tx = tx.clone();
-        let span_tx = tx.clone();
-        super::widgets::card(&p)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(title(&p, "收支热力图"))
-                    .child(muted(&p, scope, 13.))
-                    .child(div().flex_1())
-                    .child(seg(
-                        "heat-span",
-                        &p,
-                        &["按月", "按年"],
-                        usize::from(self.heat_year),
-                        move |i, window, cx| span_tx.send(Act::HeatYear(i == 1), window, cx),
-                    ))
-                    .child(seg(
-                        "heat",
-                        &p,
-                        &["支出", "收入"],
-                        usize::from(income),
-                        move |i, window, cx| {
-                            heat_tx.send(Act::Heat(["支出", "收入"][i]), window, cx)
-                        },
-                    )),
-            )
-            .child(body)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(
-                        muted(
-                            &p,
-                            if self.heat_year {
-                                "点击日期查看当天收支"
-                            } else {
-                                "点击日期查看当天收支，再点一次返回整月"
-                            },
-                            12.5,
-                        )
-                        .flex_1(),
-                    )
-                    .child(muted(&p, format!("{}少", self.heat), 12.))
-                    .children(palette[1..].iter().map(|c| swatch(*c)))
-                    .child(muted(&p, "多", 12.)),
-            )
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(div().flex().gap(px(5.)).children(
+                ["一", "二", "三", "四", "五", "六", "日"].map(|d| {
+                    div()
+                        .flex_1()
+                        .flex()
+                        .justify_center()
+                        .text_size(px(12.5))
+                        .text_color(p.muted)
+                        .child(format!("周{d}"))
+                }),
+            ))
+            .child(grid)
     }
 
-    fn year_grid(&self, width: f32, palette: &[Hsla; 6], tx: &Tx) -> Div {
+    /// `v.days` as a year of week columns, sized to fit `width`.
+    fn year_grid(&self, v: &View, vals: &[i64], width: f32, palette: &[Hsla; 6], tx: &Tx) -> Div {
         let p = self.pal;
-        let prefix = &self.month[..4];
-        let year: i32 = prefix.parse().unwrap_or(2000);
-        let jan1 = NaiveDate::from_ymd_opt(year, 1, 1).unwrap();
-        let days = (NaiveDate::from_ymd_opt(year + 1, 1, 1).unwrap() - jan1).num_days() as usize;
-        let mut sums = vec![Sum::default(); days];
-        for r in &self.report.rows {
-            if r.time.starts_with(prefix)
-                && self.src_ok(r)
-                && let (Ok(m), Ok(d)) = (r.time[5..7].parse::<u32>(), r.time[8..10].parse::<u32>())
-                && let Some(date) = NaiveDate::from_ymd_opt(year, m, d)
-            {
-                sums[date.ordinal0() as usize].add(r);
-            }
-        }
-        let mut vals: Vec<i64> = sums
-            .iter()
-            .map(|s| s.get(self.heat))
-            .filter(|x| *x > 0)
-            .collect();
-        vals.sort_unstable();
+        let jan1 = NaiveDate::parse_from_str(&v.days[0].0, "%Y-%m-%d").unwrap();
+        let year = jan1.year();
+        let days = v.days.len();
         let offset = jan1.weekday().num_days_from_monday() as usize;
         let weeks = (offset + days).div_ceil(7);
         let gap = 3.;
@@ -447,15 +433,9 @@ impl Arvix {
                     column = column.child(div().size(px(cell)));
                     continue;
                 };
-                let key = (jan1 + Days::new(i as u64)).format("%Y-%m-%d").to_string();
-                let s = &sums[i];
-                let disabled = key < self.start || key > self.end;
-                let val = s.get(self.heat);
-                let level = if val > 0 {
-                    (5 * vals.partition_point(|x| *x <= val)).div_ceil(vals.len())
-                } else {
-                    0
-                };
+                let (key, s) = &v.days[i];
+                let disabled = *key < self.start || *key > self.end;
+                let level = Self::day_level(vals, s.get(self.heat));
                 let selected = self.day.as_deref() == Some(key.as_str());
                 column = column.child(
                     div()
@@ -467,7 +447,7 @@ impl Arvix {
                         .tooltip(tip(if disabled {
                             format!("{key}\n超出已导入的日期范围")
                         } else {
-                            sum_tip(&key, s)
+                            sum_tip(key, s)
                         }))
                         .when(!disabled, |d| {
                             d.cursor_pointer()
@@ -525,7 +505,8 @@ impl Arvix {
     pub(super) fn bars(&self, v: &View, plot_h: f32, width: f32, tx: &Tx) -> impl IntoElement {
         let p = self.pal;
         let year = &self.month[..4];
-        let series: Vec<(String, Sum, bool, String)> = if self.monthly {
+        let monthly = self.monthly || self.yearly;
+        let series: Vec<(String, Sum, bool, String)> = if monthly {
             let mut sums = [Sum::default(); 12];
             for r in &self.report.rows {
                 if r.time.starts_with(year)
@@ -562,12 +543,14 @@ impl Arvix {
         let limit = ((max / (4.0 * step)).ceil() * 4.0 * step).max(4.0);
         let n = series.len().max(1);
         let slot = (width - 28. - 58.) / n as f32;
-        let selected = if self.monthly {
+        let selected = if self.yearly {
+            self.day.as_deref().map(|d| &d[..7])
+        } else if self.monthly {
             Some(self.month.as_str())
         } else {
             self.day.as_deref()
         };
-        let monthly = self.monthly;
+        let yearly = self.yearly;
         let height = |val: i64| ((val as f64 / limit) as f32 * plot_h).max(2.);
         let columns = series.iter().enumerate().map(|(i, (key, s, ok, _))| {
             let sel = selected == Some(key.as_str());
@@ -599,7 +582,11 @@ impl Arvix {
                         .on_click(move |_, window, cx| {
                             if monthly {
                                 tx.send(Act::Month(key.clone()), window, cx);
-                                tx.send(Act::Monthly(false), window, cx);
+                                tx.send(
+                                    if yearly { Act::Yearly(false) } else { Act::Monthly(false) },
+                                    window,
+                                    cx,
+                                );
                             } else {
                                 tx.send(Act::Day(key.clone()), window, cx);
                             }
@@ -645,8 +632,9 @@ impl Arvix {
                 .text_color(p.muted)
                 .child(short((limit * t as f64 / 4.0).round() as i64))
         });
-        let head = if self.monthly { year } else { &self.month };
+        let head = if monthly { year } else { &self.month };
         let seg_tx = tx.clone();
+        let yearly = self.yearly;
         super::widgets::card(&p)
             .child(
                 div()
@@ -659,14 +647,15 @@ impl Arvix {
                     .child(muted(&p, "收入", 12.5))
                     .child(swatch(p.expense).ml(px(6.)))
                     .child(muted(&p, "支出（元）", 12.5))
-                    .child(div().w(px(6.)))
-                    .child(seg(
-                        "bars",
-                        &p,
-                        &["按日", "按月"],
-                        usize::from(self.monthly),
-                        move |i, window, cx| seg_tx.send(Act::Monthly(i == 1), window, cx),
-                    )),
+                    .when(!yearly, |d| {
+                        d.child(div().w(px(6.))).child(seg(
+                            "bars",
+                            &p,
+                            &["按日", "按月"],
+                            usize::from(self.monthly),
+                            move |i, window, cx| seg_tx.send(Act::Monthly(i == 1), window, cx),
+                        ))
+                    }),
             )
             .child(
                 div()
@@ -925,7 +914,7 @@ impl Arvix {
                     .mb(px(4.))
                     .child(title(
                         &p,
-                        if self.day.is_some() { "当天大额收支" } else { "本月大额收支" },
+                        format!("{}大额收支", self.scope_word()),
                     ))
                     .child(div().flex_1())
                     .child(

@@ -13,11 +13,11 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div, img,
     prelude::FluentBuilder, px,
 };
-use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::button::{Button, ButtonGroup, ButtonVariants};
 use gpui_component::input::Input;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
-use gpui_component::{Disableable, Icon};
+use gpui_component::{Disableable, Icon, Selectable};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
@@ -103,6 +103,17 @@ pub fn keep_on_top(window: &Window, on: bool) {
     let _ = (window, on);
 }
 
+/// The month of `year` to show when moving to it from `from`: the same month
+/// if it has data, else the year's last month with data.
+fn month_in_year(months: &[String], year: i32, from: &str) -> Option<String> {
+    let same = format!("{year}-{}", &from[5..7]);
+    if months.contains(&same) {
+        return Some(same);
+    }
+    let prefix = year.to_string();
+    months.iter().rev().find(|m| m.starts_with(&prefix)).cloned()
+}
+
 const CAPTION_W: f32 = 46.;
 const CAPTION_H: f32 = 32.;
 
@@ -119,7 +130,7 @@ impl Arvix {
     ) -> impl IntoElement {
         let p = self.pal;
         let width = f32::from(window.viewport_size().width);
-        let search_w = (width * 0.36).clamp(320., 560.);
+        let search_w = (width * 0.34).clamp(320., 440.);
         let has_data = !self.report.rows.is_empty();
         let maximized = window.is_maximized();
         let caption = |id: &'static str| {
@@ -179,12 +190,12 @@ impl Arvix {
             .when(self.query.is_empty(), |i| i.suffix(kbd))
             .cleanable(true)
             .disabled(!has_data)
-            .h(px(36.))
+            .h(px(40.))
             .text_size(px(14.));
         div()
             .id("title-bar")
             .relative()
-            .h(px(48.))
+            .h(px(54.))
             .flex_shrink_0()
             .flex()
             .child(
@@ -291,13 +302,32 @@ impl Arvix {
                             .child(d.clone()),
                     )
                     .child(
-                        link("whole-month", &p, "返回整月")
+                        link("whole-month", &p, if self.yearly { "返回全年" } else { "返回整月" })
                             .mr(px(6.))
                             .on_click(tx.click(Act::Month(self.month.clone()))),
                     );
             }
             if self.page != Page::Pending {
-                right = right.child(self.month_picker(tx));
+                let period_tx = tx.clone();
+                let period = |id: &'static str, label: &'static str, on: bool| {
+                    Button::new(id)
+                        .label(label)
+                        .selected(on)
+                        .when(on, |b| b.bg(p.accent.opacity(0.16)).text_color(p.link))
+                };
+                right = right
+                    .child(
+                        div().occlude().child(
+                            ButtonGroup::new("period")
+                                .outline()
+                                .child(period("by-month", "按月", !self.yearly))
+                                .child(period("by-year", "按年", self.yearly))
+                                .on_click(move |clicks, window, cx| {
+                                    period_tx.send(Act::Yearly(clicks.contains(&1)), window, cx)
+                                }),
+                        ),
+                    )
+                    .child(self.month_picker(tx));
             }
             right = right.child(self.source_picker(tx));
             right = right.child(div().w(px(4.)));
@@ -328,29 +358,53 @@ impl Arvix {
             .child(right)
     }
 
-    /// Steps to the previous or next month with data, around a button that
-    /// opens a year page of month cells.
+    /// Steps to the previous or next month (or year) with data, around a
+    /// button that opens a page of month (or year) cells.
     fn month_picker(&self, tx: &Tx) -> impl IntoElement {
+        let yearly = self.yearly;
         let idx = self
             .months
             .iter()
             .position(|m| *m == self.month)
             .unwrap_or(0);
-        let step = |id: &'static str, path: &'static str, target: Option<&String>, hint: &'static str| {
+        let this_year: i32 = self.month[..4].parse().unwrap_or(2000);
+        let (prev, next) = if yearly {
+            (
+                self.months[..idx]
+                    .iter()
+                    .rev()
+                    .find(|m| !m.starts_with(&self.month[..4]))
+                    .and_then(|m| month_in_year(&self.months, m[..4].parse().ok()?, &self.month)),
+                self.months[idx..]
+                    .iter()
+                    .find(|m| !m.starts_with(&self.month[..4]))
+                    .and_then(|m| month_in_year(&self.months, m[..4].parse().ok()?, &self.month)),
+            )
+        } else {
+            (
+                idx.checked_sub(1).and_then(|i| self.months.get(i)).cloned(),
+                self.months.get(idx + 1).cloned(),
+            )
+        };
+        let step = |id: &'static str, path: &'static str, target: Option<String>, hint: &'static str| {
             div().occlude().child(
                 Button::new(id)
                     .outline()
                     .icon(icon(path))
                     .tooltip(hint)
                     .disabled(target.is_none())
-                    .when_some(target.cloned(), |b, m| b.on_click(tx.click(Act::Month(m)))),
+                    .when_some(target, |b, m| b.on_click(tx.click(Act::Month(m)))),
             )
         };
         let months: Rc<Vec<String>> = Rc::new(self.months.clone());
         let current = self.month.clone();
         let year = self.picker_year.clone();
         let (pick_tx, open_tx) = (tx.clone(), tx.clone());
-        let label = format!("{}年{}月", &self.month[..4], &self.month[5..]);
+        let label = if yearly {
+            format!("{this_year}年")
+        } else {
+            format!("{}年{}月", &self.month[..4], &self.month[5..])
+        };
         let popover = Popover::new("month-popover")
             .open(self.month_open)
             .on_open_change(move |open, window, cx| {
@@ -364,9 +418,27 @@ impl Arvix {
                     .dropdown_caret(true),
             )
             .content(move |_, _, cx| {
+                let first = months.first().map_or(this_year, |m| m[..4].parse().unwrap_or(this_year));
+                let last = months.last().map_or(this_year, |m| m[..4].parse().unwrap_or(this_year));
+                if yearly {
+                    let cells = (first..=last).map(|y| {
+                        let target = month_in_year(&months, y, &current);
+                        let tx = pick_tx.clone();
+                        let b = Button::new(("pick-year", y as usize)).label(format!("{y}年")).w_full();
+                        let b = if y == this_year { b.primary() } else { b.ghost() };
+                        div().w(px(76.)).child(b.disabled(target.is_none()).when_some(
+                            target,
+                            |b, m| b.on_click(move |_, window, cx| tx.send(Act::Month(m.clone()), window, cx)),
+                        ))
+                    });
+                    return div()
+                        .w(px(244.))
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .children(cells);
+                }
                 let y = year.get();
-                let first = months.first().map_or(y, |m| m[..4].parse().unwrap_or(y));
-                let last = months.last().map_or(y, |m| m[..4].parse().unwrap_or(y));
                 let shift = |id: &'static str, path: &'static str, to: i32, ok: bool| {
                     let year = year.clone();
                     Button::new(id)
@@ -419,15 +491,15 @@ impl Arvix {
             .child(step(
                 "prev-month",
                 "icons/chevron-left.svg",
-                idx.checked_sub(1).and_then(|i| self.months.get(i)),
-                "上个月",
+                prev,
+                if yearly { "上一年" } else { "上个月" },
             ))
             .child(div().occlude().child(popover))
             .child(step(
                 "next-month",
                 "icons/chevron-right.svg",
-                self.months.get(idx + 1),
-                "下个月",
+                next,
+                if yearly { "下一年" } else { "下个月" },
             ))
     }
 

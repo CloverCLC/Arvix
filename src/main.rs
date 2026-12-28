@@ -4,16 +4,39 @@ mod ledger;
 mod store;
 mod ui;
 
-use gpui::{AppContext, Application, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::{
+    AppContext, Application, AssetSource, SharedString, TitlebarOptions, WindowBounds,
+    WindowOptions, px, size,
+};
 use gpui_component::{Root, TitleBar};
-use std::{env, path::PathBuf, rc::Rc};
+use std::{borrow::Cow, env, path::PathBuf, rc::Rc};
+
+gpui_kit_assets::icon_assets!(ExtraIcons, [Pin, PinOff]);
+
+/// The component bundle plus the icons it leaves out.
+struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        match ExtraIcons.load(path)? {
+            Some(data) => Ok(Some(data)),
+            None => gpui_kit_assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        let mut all = gpui_kit_assets::Assets.list(path)?;
+        all.extend(ExtraIcons.list(path)?);
+        Ok(all)
+    }
+}
 
 fn main() {
     let initial: Vec<PathBuf> = env::args_os().skip(1).map(PathBuf::from).collect();
     let platform =
         gpui_platform_windows::WindowsPlatform::new(false).expect("cannot start the window system");
     Application::with_platform(Rc::new(platform))
-        .with_assets(gpui_kit_assets::Assets)
+        .with_assets(AppAssets)
         .run(move |cx| {
             gpui_component::init(cx);
             ui::init(cx);

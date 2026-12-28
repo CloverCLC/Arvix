@@ -105,7 +105,7 @@ impl Arvix {
         } else if self.search_all && !kw.is_empty() {
             "全部日期 · 搜索结果".to_owned()
         } else {
-            format!("{} · 流水明细", self.day.as_deref().unwrap_or(&self.month))
+            format!("{} · 流水明细", self.scope_label())
         };
         let mut tools = div().flex().items_center().gap(px(8.));
         if !pending && !kw.is_empty() {
@@ -187,7 +187,7 @@ impl Arvix {
             let key = format!(
                 "{}-{}-{:?}-{}-{:?}-{:?}-{:?}-{}",
                 self.page as u8,
-                self.month,
+                self.period(),
                 self.day,
                 self.query,
                 self.kind,

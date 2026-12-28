@@ -66,6 +66,12 @@ impl Sum {
             _ => {}
         }
     }
+    pub(super) fn merge(&mut self, o: &Sum) {
+        self.inc += o.inc;
+        self.out += o.out;
+        self.back += o.back;
+        self.n += o.n;
+    }
     pub(super) fn net(&self) -> i64 {
         self.inc + self.back - self.out
     }
