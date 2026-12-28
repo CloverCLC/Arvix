@@ -10,7 +10,7 @@
 use crate::ledger;
 use gpui::{
     Context, Div, FontWeight, Image, ImageFormat, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, WindowControlArea, div, img, white,
+    SharedString, StatefulInteractiveElement, Styled, Window, WindowControlArea, div, img,
     prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonGroup, ButtonVariants};
@@ -286,10 +286,12 @@ impl Arvix {
                             .items_center()
                             .justify_center()
                             .rounded(px(4.))
-                            .bg(p.refund)
+                            .border_1()
+                            .border_color(p.refund)
+                            .bg(p.refund.opacity(if p.dark { 0.18 } else { 0.14 }))
                             .text_size(px(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if p.dark { super::theme::hex(0x1b1c22) } else { white() })
+                            .text_color(p.refund)
                             .child(pending.to_string()),
                     )
                 })
