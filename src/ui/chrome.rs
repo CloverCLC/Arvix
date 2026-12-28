@@ -114,6 +114,9 @@ fn month_in_year(months: &[String], year: i32, from: &str) -> Option<String> {
     months.iter().rev().find(|m| m.starts_with(&prefix)).cloned()
 }
 
+/// The height of the page tabs, and of the search box and the page bar's
+/// buttons, which line up with them.
+const BAR_H: f32 = 34.;
 const CAPTION_W: f32 = 46.;
 const CAPTION_H: f32 = 32.;
 
@@ -190,12 +193,12 @@ impl Arvix {
             .when(self.query.is_empty(), |i| i.suffix(kbd))
             .cleanable(true)
             .disabled(!has_data)
-            .h(px(40.))
+            .h(px(BAR_H))
             .text_size(px(14.));
         div()
             .id("title-bar")
             .relative()
-            .h(px(54.))
+            .h(px(48.))
             .flex_shrink_0()
             .flex()
             .child(
@@ -253,7 +256,7 @@ impl Arvix {
                 .id(name)
                 .occlude()
                 .relative()
-                .h(px(34.))
+                .h(px(BAR_H))
                 .px(px(12.))
                 .flex()
                 .items_center()
@@ -312,6 +315,7 @@ impl Arvix {
                 let period = |id: &'static str, label: &'static str, on: bool| {
                     Button::new(id)
                         .label(label)
+                        .h(px(BAR_H))
                         .selected(on)
                         .when(on, |b| b.bg(p.accent.opacity(0.16)).text_color(p.link))
                 };
@@ -338,6 +342,7 @@ impl Arvix {
                     .primary()
                     .icon(icon("icons/plus.svg"))
                     .label("导入账单")
+                    .h(px(BAR_H))
                     .tooltip("选择账单文件（Ctrl+O），也可以直接拖进窗口")
                     .on_click(tx.click(Act::Import)),
             ),
@@ -391,6 +396,7 @@ impl Arvix {
                 Button::new(id)
                     .outline()
                     .icon(icon(path))
+                    .size(px(BAR_H))
                     .tooltip(hint)
                     .disabled(target.is_none())
                     .when_some(target, |b, m| b.on_click(tx.click(Act::Month(m)))),
@@ -415,6 +421,7 @@ impl Arvix {
                     .outline()
                     .icon(icon("icons/calendar.svg"))
                     .label(label)
+                    .h(px(BAR_H))
                     .dropdown_caret(true),
             )
             .content(move |_, _, cx| {
@@ -514,6 +521,7 @@ impl Arvix {
             Button::new("source")
                 .outline()
                 .label(current.unwrap_or("所有来源"))
+                .h(px(BAR_H))
                 .dropdown_caret(true)
                 .dropdown_menu(move |mut menu, _, _| {
                     for s in std::iter::once(None).chain(sources.iter().map(|s| Some(*s))) {
