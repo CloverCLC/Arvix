@@ -1,0 +1,27 @@
+[package]
+name = "arvix"
+version = "0.3.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+calamine = { version = "0.41", features = ["chrono"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+csv = "1"
+encoding_rs = "0.8"
+gpui = "=0.3.0"
+gpui-component = { version = "=1.2.0", default-features = false, features = ["gpui-pre"] }
+gpui-kit-assets = { version = "=1.2.0", default-features = false, features = ["gpui-pre", "bundled"] }
+raw-window-handle = "0.6"
+rfd = "0.15"
+
+[target.'cfg(windows)'.dependencies]
+gpui_platform_windows = { version = "=0.3.0", default-features = false, features = ["d3d11"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false

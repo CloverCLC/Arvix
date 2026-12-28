@@ -1,0 +1,900 @@
+//! Dashboard panels: metric cards, calendar heatmap, bar chart, donut chart and tables.
+
+use crate::ledger::Row;
+use chrono::{Datelike, NaiveDate};
+use gpui::{
+    AnyElement, Bounds, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
+    MouseMoveEvent, ParentElement, PathBuilder, Pixels, Point, StatefulInteractiveElement, Styled,
+    canvas, div, fill, point, prelude::FluentBuilder, px, relative, size, transparent_black, white,
+};
+use std::{collections::HashMap, f32::consts::TAU};
+
+use super::format::{Sum, group, money, short, src_short, tip as sum_tip};
+use super::theme::{SERIES, display, hex};
+use super::widgets::{clip, link, muted, seg, swatch, tip, title};
+use super::{Act, Arvix, Page, Pick, Tx, View};
+
+const DONUT_R: f32 = 68.;
+const DONUT_W: f32 = 18.;
+
+/// A filled sparkline of `vals`, with a dot on the `sel`ected point.
+fn spark(vals: Vec<f32>, sel: Option<usize>, tint: Hsla, dark: bool) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |b, _, window, _| {
+            let n = vals.len();
+            if n < 2 {
+                return;
+            }
+            let lo = vals.iter().copied().fold(0., f32::min);
+            let hi = vals.iter().copied().fold(0., f32::max);
+            let span = if hi > lo { hi - lo } else { 1. };
+            let bottom = b.origin.y + b.size.height;
+            let pts: Vec<Point<Pixels>> = vals
+                .iter()
+                .enumerate()
+                .map(|(j, v)| {
+                    point(
+                        b.origin.x + b.size.width * (j as f32 / (n - 1) as f32),
+                        bottom - b.size.height * ((v - lo) / span),
+                    )
+                })
+                .collect();
+            let mut area = PathBuilder::fill();
+            area.move_to(point(pts[0].x, bottom));
+            for pt in &pts {
+                area.line_to(*pt);
+            }
+            area.line_to(point(pts[n - 1].x, bottom));
+            area.close();
+            if let Ok(path) = area.build() {
+                window.paint_path(path, tint.opacity(if dark { 0.12 } else { 0.08 }));
+            }
+            let mut line = PathBuilder::stroke(px(1.5));
+            line.move_to(pts[0]);
+            for pt in &pts[1..] {
+                line.line_to(*pt);
+            }
+            if let Ok(path) = line.build() {
+                window.paint_path(path, tint);
+            }
+            if let Some(j) = sel {
+                window.paint_quad(
+                    fill(Bounds::centered_at(pts[j], size(px(7.), px(7.))), tint)
+                        .corner_radii(px(3.5)),
+                );
+            }
+        },
+    )
+    .size_full()
+}
+
+/// The slice of a donut centred in `b` under `pos`, if any.
+fn slice_at(b: Bounds<Pixels>, pos: Point<Pixels>, fracs: &[f32]) -> Option<usize> {
+    let c = b.center();
+    let (dx, dy) = (f32::from(pos.x - c.x), f32::from(pos.y - c.y));
+    if ((dx * dx + dy * dy).sqrt() - DONUT_R).abs() > DONUT_W / 2. + 3. {
+        return None;
+    }
+    let rel = (dy.atan2(dx) + TAU / 4.).rem_euclid(TAU);
+    let mut acc = 0.;
+    fracs.iter().position(|f| {
+        acc += f * TAU;
+        rel <= acc
+    })
+}
+
+fn donut(fracs: Vec<f32>, hovered: Option<usize>) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |b, _, window, _| {
+            let c = b.center();
+            let gap = if fracs.len() > 1 { 0.025 } else { 0. };
+            let mut angle = -TAU / 4.;
+            for (i, f) in fracs.iter().enumerate() {
+                let sweep = f * TAU;
+                let (a0, a1) = (
+                    angle + gap / 2.,
+                    angle + (sweep - gap / 2.).max(gap / 2. + 0.002),
+                );
+                angle += sweep;
+                let steps = ((a1 - a0) / 0.03).ceil().max(2.) as usize;
+                let width = if hovered == Some(i) { DONUT_W + 5. } else { DONUT_W };
+                let mut path = PathBuilder::stroke(px(width));
+                for k in 0..=steps {
+                    let a = a0 + (a1 - a0) * k as f32 / steps as f32;
+                    let pt = point(c.x + px(a.cos() * DONUT_R), c.y + px(a.sin() * DONUT_R));
+                    if k == 0 {
+                        path.move_to(pt);
+                    } else {
+                        path.line_to(pt);
+                    }
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, hex(SERIES[i % SERIES.len()]));
+                }
+            }
+        },
+    )
+    .size_full()
+}
+
+impl Arvix {
+    pub(super) fn metrics(&self, v: &View) -> impl IntoElement {
+        let p = self.pal;
+        let names = ["支出", "收入", "退款", "净额", "流水"];
+        let tints = [p.expense, p.income, p.refund, p.purple, p.pink];
+        let series: Vec<&(String, Sum)> = v
+            .days
+            .iter()
+            .filter(|(k, _)| *k >= self.start && *k <= self.end)
+            .collect();
+        let sel = self
+            .day
+            .as_ref()
+            .and_then(|d| series.iter().position(|(k, _)| k == d));
+        div()
+            .h(px(100.))
+            .flex_shrink_0()
+            .flex()
+            .bg(p.panel)
+            .border_1()
+            .border_color(p.line)
+            .rounded(px(9.))
+            .overflow_hidden()
+            .children(names.iter().enumerate().map(|(i, name)| {
+                let tint = tints[i];
+                let vals: Vec<f32> = series
+                    .iter()
+                    .map(|(_, s)| if i == 4 { s.n as f32 } else { s.get(name) as f32 })
+                    .collect();
+                let value = if i == 4 {
+                    v.view.len().to_string()
+                } else {
+                    money(v.sum.get(name))
+                };
+                div()
+                    .id(("metric", i))
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .tooltip(tip(format!("{} 每日{name}走势", self.month)))
+                    .when(i > 0, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(px(14.))
+                                .bottom(px(14.))
+                                .w(px(1.))
+                                .bg(p.line),
+                        )
+                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(10.))
+                            .right(px(10.))
+                            .bottom(px(8.))
+                            .h(px(32.))
+                            .child(spark(vals, sel, tint, p.dark)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(10.))
+                            .left(px(16.))
+                            .right(px(14.))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(div().size(px(6.)).rounded_full().bg(tint))
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(px(13.))
+                                            .text_color(p.muted)
+                                            .child(format!("{}{name}", self.scope_word())),
+                                    )
+                                    .child(div().flex_1().h(px(1.)).bg(tint.opacity(0.3))),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_end()
+                                    .gap(px(5.))
+                                    .child(
+                                        div()
+                                            .text_size(px(28.))
+                                            .line_height(px(38.))
+                                            .font_family(display())
+                                            .font_weight(FontWeight::LIGHT)
+                                            .text_color(p.ink)
+                                            .whitespace_nowrap()
+                                            .child(value),
+                                    )
+                                    .child(
+                                        div()
+                                            .pb(px(7.))
+                                            .text_size(px(12.))
+                                            .text_color(p.muted)
+                                            .child(if i == 4 { "条" } else { "元" }),
+                                    ),
+                            ),
+                    )
+            }))
+    }
+
+    pub(super) fn calendar(&self, v: &View, tx: &Tx) -> impl IntoElement {
+        let p = self.pal;
+        let income = self.heat == "收入";
+        let palette = p.heat[usize::from(income)];
+        let mut vals: Vec<i64> = v
+            .days
+            .iter()
+            .map(|(_, s)| s.get(self.heat))
+            .filter(|x| *x > 0)
+            .collect();
+        vals.sort_unstable();
+        let first = NaiveDate::parse_from_str(&v.days[0].0, "%Y-%m-%d").unwrap();
+        let offset = first.weekday().num_days_from_monday() as usize;
+        let rows = (offset + v.days.len()).div_ceil(7);
+        let mut grid = div().flex().flex_col().gap(px(5.));
+        for row in 0..rows {
+            let mut week = div().flex().gap(px(5.));
+            for col in 0..7 {
+                let pos = row * 7 + col;
+                let cell: AnyElement = match pos.checked_sub(offset).filter(|i| *i < v.days.len()) {
+                    None => div().flex_1().h(px(56.)).into_any_element(),
+                    Some(i) => {
+                        let (key, s) = &v.days[i];
+                        let disabled = *key < self.start || *key > self.end;
+                        let val = s.get(self.heat);
+                        let level = if val > 0 {
+                            let rank = vals.partition_point(|x| *x <= val);
+                            (5 * rank).div_ceil(vals.len())
+                        } else {
+                            0
+                        };
+                        let color = if disabled {
+                            p.muted.opacity(0.55)
+                        } else if level >= 4 {
+                            white()
+                        } else if !p.dark && income {
+                            hex(0x105b4a)
+                        } else {
+                            p.ink
+                        };
+                        let selected = self.day.as_deref() == Some(key.as_str());
+                        let accent = p.accent.opacity(0.7);
+                        div()
+                            .id(("day", i))
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(56.))
+                            .rounded(px(6.))
+                            .bg(if disabled { p.track } else { palette[level] })
+                            .border_2()
+                            .border_color(if selected { p.ink } else { transparent_black() })
+                            .text_color(color)
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(2.))
+                                    .left(px(6.))
+                                    .text_size(px(13.))
+                                    .child(key[8..].trim_start_matches('0').to_owned()),
+                            )
+                            .when(s.n > 0, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(7.))
+                                        .right(px(7.))
+                                        .size(px(5.))
+                                        .rounded_full()
+                                        .bg(color),
+                                )
+                            })
+                            .when(val > 0, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .bottom(px(2.))
+                                        .right(px(6.))
+                                        .text_size(px(14.))
+                                        .whitespace_nowrap()
+                                        .child(short(val)),
+                                )
+                            })
+                            .tooltip(tip(if disabled {
+                                format!("{key}\n超出已导入的日期范围")
+                            } else {
+                                sum_tip(key, s)
+                            }))
+                            .when(!disabled, |d| {
+                                d.cursor_pointer()
+                                    .when(!selected, |d| d.hover(move |s| s.border_color(accent)))
+                                    .on_click(tx.click(Act::Day(key.clone())))
+                            })
+                            .into_any_element()
+                    }
+                };
+                week = week.child(cell);
+            }
+            grid = grid.child(week);
+        }
+        let heat_tx = tx.clone();
+        super::widgets::card(&p)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(title(&p, "收支热力图"))
+                    .child(muted(
+                        &p,
+                        self.day.clone().unwrap_or_else(|| self.month.clone()),
+                        13.,
+                    ))
+                    .child(div().flex_1())
+                    .child(seg(
+                        "heat",
+                        &p,
+                        &["支出", "收入"],
+                        usize::from(income),
+                        move |i, window, cx| {
+                            heat_tx.send(Act::Heat(["支出", "收入"][i]), window, cx)
+                        },
+                    )),
+            )
+            .child(
+                div().flex().gap(px(5.)).children(
+                    ["一", "二", "三", "四", "五", "六", "日"].map(|d| {
+                        div()
+                            .flex_1()
+                            .flex()
+                            .justify_center()
+                            .text_size(px(12.5))
+                            .text_color(p.muted)
+                            .child(format!("周{d}"))
+                    }),
+                ),
+            )
+            .child(grid)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        muted(&p, "点击日期查看当天收支，再点一次返回整月", 12.5)
+                            .flex_1(),
+                    )
+                    .child(muted(&p, format!("{}少", self.heat), 12.))
+                    .children(palette[1..].iter().map(|c| swatch(*c)))
+                    .child(muted(&p, "多", 12.)),
+            )
+    }
+
+    /// Income and expense per day of the month, or per month of the year.
+    /// `width` is the card's width, to decide whether every label fits.
+    pub(super) fn bars(&self, v: &View, plot_h: f32, width: f32, tx: &Tx) -> impl IntoElement {
+        let p = self.pal;
+        let year = &self.month[..4];
+        let series: Vec<(String, Sum, bool, String)> = if self.monthly {
+            let mut sums = [Sum::default(); 12];
+            for r in &self.report.rows {
+                if r.time.starts_with(year)
+                    && self.src_ok(r)
+                    && let Ok(m) = r.time[5..7].parse::<usize>()
+                {
+                    sums[m - 1].add(r);
+                }
+            }
+            sums.iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let key = format!("{year}-{:02}", i + 1);
+                    let ok = self.months.contains(&key);
+                    (key, *s, ok, format!("{}月", i + 1))
+                })
+                .collect()
+        } else {
+            v.days
+                .iter()
+                .map(|(k, s)| {
+                    let ok = *k >= self.start && *k <= self.end;
+                    (k.clone(), *s, ok, k[8..].trim_start_matches('0').to_owned())
+                })
+                .collect()
+        };
+        let max = series
+            .iter()
+            .map(|(_, s, _, _)| s.inc.max(s.out))
+            .max()
+            .unwrap_or(0)
+            .max(1) as f64;
+        let step = 10f64.powf((max / 4.0).log10().floor());
+        let limit = ((max / (4.0 * step)).ceil() * 4.0 * step).max(4.0);
+        let n = series.len().max(1);
+        let slot = (width - 28. - 58.) / n as f32;
+        let selected = if self.monthly {
+            Some(self.month.as_str())
+        } else {
+            self.day.as_deref()
+        };
+        let monthly = self.monthly;
+        let height = |val: i64| ((val as f64 / limit) as f32 * plot_h).max(2.);
+        let columns = series.iter().enumerate().map(|(i, (key, s, ok, _))| {
+            let sel = selected == Some(key.as_str());
+            let bar = |val: i64, color: Hsla| {
+                div()
+                    .w(relative(0.31))
+                    .max_w(px(22.))
+                    .rounded_t(px(3.))
+                    .when(val > 0, |d| d.h(px(height(val))).bg(color))
+            };
+            let tx = tx.clone();
+            let key = key.clone();
+            div()
+                .id(("bar", i))
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .mx(px(1.))
+                .flex()
+                .items_end()
+                .justify_center()
+                .gap(px(2.))
+                .rounded(px(4.))
+                .when(sel, |d| d.bg(p.hover))
+                .tooltip(tip(sum_tip(&key, s)))
+                .when(*ok, move |d| {
+                    d.cursor_pointer()
+                        .hover(move |s| s.bg(p.hover))
+                        .on_click(move |_, window, cx| {
+                            if monthly {
+                                tx.send(Act::Month(key.clone()), window, cx);
+                                tx.send(Act::Monthly(false), window, cx);
+                            } else {
+                                tx.send(Act::Day(key.clone()), window, cx);
+                            }
+                        })
+                })
+                .child(bar(s.inc, p.income))
+                .child(bar(s.out, p.expense))
+        });
+        let labels = series.iter().enumerate().map(|(i, (key, _, _, lab))| {
+            let sel = selected == Some(key.as_str());
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .justify_center()
+                .whitespace_nowrap()
+                .text_size(px(12.))
+                .text_color(if sel { p.link } else { p.muted })
+                .when(slot >= 18. || i % 2 == 0, |d| d.child(lab.clone()))
+        });
+        let grid = (0..=4).map(|t| {
+            let y = 10. + plot_h * (1. - t as f32 / 4.);
+            div()
+                .absolute()
+                .left(px(58.))
+                .right_0()
+                .top(px(y))
+                .h(px(1.))
+                .bg(if t == 0 { p.line } else { p.line.opacity(0.7) })
+        });
+        let ticks = (0..=4).map(|t| {
+            let y = 10. + plot_h * (1. - t as f32 / 4.);
+            div()
+                .absolute()
+                .left_0()
+                .w(px(48.))
+                .top(px(y - 9.))
+                .h(px(18.))
+                .flex()
+                .items_center()
+                .justify_end()
+                .text_size(px(12.))
+                .text_color(p.muted)
+                .child(short((limit * t as f64 / 4.0).round() as i64))
+        });
+        let head = if self.monthly { year } else { &self.month };
+        let seg_tx = tx.clone();
+        super::widgets::card(&p)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(title(&p, format!("{head} 收支对比")))
+                    .child(div().flex_1())
+                    .child(swatch(p.income))
+                    .child(muted(&p, "收入", 12.5))
+                    .child(swatch(p.expense).ml(px(6.)))
+                    .child(muted(&p, "支出（元）", 12.5))
+                    .child(div().w(px(6.)))
+                    .child(seg(
+                        "bars",
+                        &p,
+                        &["按日", "按月"],
+                        usize::from(self.monthly),
+                        move |i, window, cx| seg_tx.send(Act::Monthly(i == 1), window, cx),
+                    )),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(plot_h + 30.))
+                    .children(grid)
+                    .children(ticks)
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(58.))
+                            .right_0()
+                            .top(px(10.))
+                            .h(px(plot_h))
+                            .flex()
+                            .children(columns),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(58.))
+                            .right_0()
+                            .top(px(plot_h + 14.))
+                            .flex()
+                            .children(labels),
+                    ),
+            )
+    }
+
+    pub(super) fn pie(&self, v: &View, tx: &Tx, cx: &mut Context<Self>) -> Div {
+        let p = self.pal;
+        let rows = &self.report.rows;
+        let mut totals: HashMap<String, i64> = HashMap::new();
+        for &i in &v.view {
+            let r = &rows[i];
+            if r.kind == self.heat {
+                *totals.entry(group(r, self.by_source)).or_default() += r.amount;
+            }
+        }
+        let mut arr: Vec<(String, i64, Vec<String>)> = totals
+            .into_iter()
+            .map(|(k, n)| (k.clone(), n, vec![k]))
+            .collect();
+        arr.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        if arr.len() > 7 {
+            let rest: Vec<_> = arr.drain(6..).collect();
+            arr.push((
+                format!("其余 {} 类", rest.len()),
+                rest.iter().map(|x| x.1).sum(),
+                rest.into_iter().map(|x| x.0).collect(),
+            ));
+        }
+        let total: i64 = arr.iter().map(|x| x.1).sum();
+        let seg_tx = tx.clone();
+        let head = div()
+            .flex()
+            .items_center()
+            .child(title(&p, format!("{}构成", self.heat)))
+            .child(div().flex_1())
+            .child(seg(
+                "by",
+                &p,
+                &["分类", "来源"],
+                usize::from(self.by_source),
+                move |i, window, cx| seg_tx.send(Act::BySource(i == 1), window, cx),
+            ));
+        if total == 0 {
+            return div().flex().flex_col().gap(px(8.)).child(head).child(
+                div().py(px(30.)).flex().justify_center().child(muted(
+                    &p,
+                    format!("{}无已计{}", self.scope_word(), self.heat),
+                    13.,
+                )),
+            );
+        }
+        let picks: Vec<Pick> = arr
+            .iter()
+            .map(|(name, _, names)| Pick {
+                name: name.clone(),
+                names: names.clone(),
+                kind: self.heat,
+                by_source: self.by_source,
+            })
+            .collect();
+        let fracs: Vec<f32> = arr.iter().map(|x| x.1 as f32 / total as f32).collect();
+        let hovered = self.pie_hover.filter(|i| *i < arr.len());
+        let pct = |n: i64| format!("{:.1}%", 100.0 * n as f64 / total as f64);
+        let (label, amount) = match hovered {
+            Some(i) => (format!("{} · {}", arr[i].0, pct(arr[i].1)), money(arr[i].1)),
+            None => (format!("{}{}（元）", self.scope_word(), self.heat), money(total)),
+        };
+        let bounds = self.pie_bounds.clone();
+        let hit_fracs = fracs.clone();
+        let click_picks = picks.clone();
+        let chart = div()
+            .id("donut")
+            .relative()
+            .w_full()
+            .h(px(196.))
+            .child(
+                canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child(div().absolute().size_full().child(donut(fracs, hovered)))
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        clip(label)
+                            .max_w(px(112.))
+                            .text_size(px(12.))
+                            .text_color(p.muted),
+                    )
+                    .child(div().text_size(px(19.)).child(amount)),
+            )
+            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
+                let hit = slice_at(this.pie_bounds.get(), e.position, &hit_fracs);
+                if hit != this.pie_hover {
+                    this.pie_hover = hit;
+                    cx.notify();
+                }
+            }))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered && this.pie_hover.is_some() {
+                    this.pie_hover = None;
+                    cx.notify();
+                }
+            }))
+            .when(hovered.is_some(), |d| d.cursor_pointer())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(pick) = this.pie_hover.and_then(|i| click_picks.get(i)) {
+                    this.act(Act::Pick(Some(pick.clone())), window, cx);
+                }
+            }));
+        let legend = arr.iter().zip(picks).enumerate().map(|(i, ((name, n, names), pick))| {
+            let sel = self.pick.as_ref() == Some(&pick);
+            let color = if sel { p.link } else { p.ink };
+            div()
+                .id(("legend", i))
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(6.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .when(sel || hovered == Some(i), |d| d.bg(p.hover))
+                .hover(move |s| s.bg(p.hover))
+                .tooltip(tip(format!("查看 {} 的明细", names.join("、"))))
+                .on_click(tx.click(Act::Pick(Some(pick))))
+                .child(swatch(hex(SERIES[i % SERIES.len()])))
+                .child(clip(name.clone()).flex_1().text_size(px(13.5)).text_color(color))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(13.5))
+                        .text_color(color)
+                        .child(money(*n)),
+                )
+                .child(
+                    div()
+                        .w(px(46.))
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_end()
+                        .text_size(px(12.))
+                        .text_color(p.muted)
+                        .child(pct(*n)),
+                )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(head)
+            .child(chart)
+            .children(legend)
+    }
+
+    pub(super) fn top_entries(&self, v: &View, tx: &Tx) -> impl IntoElement {
+        let p = self.pal;
+        let rows = &self.report.rows;
+        let mut top: Vec<&Row> = v
+            .view
+            .iter()
+            .map(|&i| &rows[i])
+            .filter(|r| matches!(r.kind, "收入" | "支出" | "退款"))
+            .collect();
+        top.sort_by_key(|r| std::cmp::Reverse(r.amount));
+        let entries = top.iter().take(4).map(|r| {
+            let (sign, color) = match r.kind {
+                "支出" => ("-", p.expense),
+                "退款" => ("+", p.refund),
+                _ => ("+", p.income),
+            };
+            let who = if r.party.is_empty() || r.party == "/" {
+                &r.cat
+            } else {
+                &r.party
+            };
+            div()
+                .h(px(42.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .w(px(46.))
+                        .h(px(26.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(7.))
+                        .bg(p.hover)
+                        .text_size(px(12.))
+                        .text_color(p.link)
+                        .child(src_short(r.src).to_owned()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(clip(who.clone()).text_size(px(13.5)))
+                        .child(
+                            clip(format!("{} · {}", &r.time[5..10], r.cat))
+                                .text_size(px(12.))
+                                .text_color(p.muted),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(14.5))
+                        .text_color(color)
+                        .child(format!("{sign}{}", money(r.amount))),
+                )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .mb(px(4.))
+                    .child(title(
+                        &p,
+                        if self.day.is_some() { "当天大额收支" } else { "本月大额收支" },
+                    ))
+                    .child(div().flex_1())
+                    .child(
+                        link("all-ledger", &p, "全部明细 →")
+                            .on_click(tx.click(Act::Page(Page::Ledger))),
+                    ),
+            )
+            .when(top.is_empty(), |d| d.child(muted(&p, "暂无收支", 13.)))
+            .children(entries)
+    }
+
+    pub(super) fn year_table(&self, tx: &Tx) -> impl IntoElement {
+        let p = self.pal;
+        let year = &self.month[..4];
+        let mut sums = [Sum::default(); 12];
+        for r in &self.report.rows {
+            if r.time.starts_with(year)
+                && self.src_ok(r)
+                && let Ok(m) = r.time[5..7].parse::<usize>()
+            {
+                sums[m - 1].add(r);
+            }
+        }
+        let fracs = [0.16, 0.21, 0.21, 0.21, 0.21];
+        let cell = |i: usize, text: String, color: Hsla| {
+            div()
+                .w(relative(fracs[i]))
+                .px(px(10.))
+                .flex()
+                .when(i > 0, |d| d.justify_end())
+                .text_color(color)
+                .whitespace_nowrap()
+                .child(text)
+        };
+        let head = div()
+            .h(px(28.))
+            .flex()
+            .items_center()
+            .rounded(px(5.))
+            .bg(p.track)
+            .text_size(px(12.5))
+            .children(
+                ["月份", "收入", "支出", "退款", "净额"]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| cell(i, (*n).into(), p.muted)),
+            );
+        let mut total = Sum::default();
+        let rows: Vec<_> = sums
+            .iter()
+            .enumerate()
+            .map(|(m, s)| {
+                let key = format!("{year}-{:02}", m + 1);
+                let ok = self.months.contains(&key);
+                total.inc += s.inc;
+                total.out += s.out;
+                total.back += s.back;
+                let dim = p.muted.opacity(0.6);
+                let c = |color: Hsla| if ok { color } else { dim };
+                let tx = tx.clone();
+                div()
+                    .id(("year", m))
+                    .h(px(30.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(5.))
+                    .text_size(px(13.5))
+                    .when(key == self.month, |d| d.bg(p.hover))
+                    .when(ok, |d| {
+                        let key = key.clone();
+                        d.cursor_pointer()
+                            .hover(move |s| s.bg(p.hover))
+                            .on_click(move |_, window, cx| {
+                                tx.send(Act::Month(key.clone()), window, cx);
+                                tx.send(Act::Page(Page::Calendar), window, cx);
+                            })
+                    })
+                    .child(cell(0, format!("{}月", m + 1), c(p.ink)))
+                    .child(cell(1, money(s.inc), c(p.income)))
+                    .child(cell(2, money(s.out), c(p.expense)))
+                    .child(cell(3, money(s.back), c(p.refund)))
+                    .child(cell(
+                        4,
+                        money(s.net()),
+                        c(if s.net() < 0 { p.expense } else { p.ink }),
+                    ))
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(title(&p, format!("{year} 年逐月汇总")).mb(px(4.)))
+            .child(head)
+            .children(rows)
+            .child(super::widgets::rule(&p).my(px(6.)))
+            .child(muted(
+                &p,
+                format!(
+                    "全年收入 {} · 支出 {} · 退款 {} · 净额 {} 元",
+                    money(total.inc),
+                    money(total.out),
+                    money(total.back),
+                    money(total.net())
+                ),
+                13.,
+            ))
+    }
+}

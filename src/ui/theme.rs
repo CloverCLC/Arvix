@@ -1,0 +1,239 @@
+//! Colour palette (from Argus' theme.json), fonts and theme switching.
+
+use gpui::{App, FontFallbacks, FontFeatures, Hsla, SharedString, Window, rgb};
+use gpui_component::{Theme, ThemeMode};
+use std::sync::{Arc, OnceLock};
+
+pub fn hex(c: u32) -> Hsla {
+    rgb(c).into()
+}
+
+#[derive(Clone, Copy)]
+pub struct Pal {
+    pub dark: bool,
+    pub bg: Hsla,
+    pub panel: Hsla,
+    pub line: Hsla,
+    pub ink: Hsla,
+    pub muted: Hsla,
+    pub faint: Hsla,
+    pub accent: Hsla,
+    pub on_accent: Hsla,
+    pub link: Hsla,
+    pub income: Hsla,
+    pub expense: Hsla,
+    pub refund: Hsla,
+    pub purple: Hsla,
+    pub pink: Hsla,
+    pub danger: Hsla,
+    pub on_danger: Hsla,
+    pub hover: Hsla,
+    pub hover_strong: Hsla,
+    pub track: Hsla,
+    pub control: Hsla,
+    pub heat: [[Hsla; 6]; 2],
+}
+
+/// Argus `resources/theme.json`, with its translucent layers flattened onto
+/// the window background.
+pub fn pal(dark: bool) -> Pal {
+    let h = |a: [u32; 6]| a.map(hex);
+    if dark {
+        Pal {
+            dark,
+            bg: hex(0x202020),
+            panel: hex(0x282828),
+            line: hex(0x383838),
+            ink: hex(0xf1f2f6),
+            muted: hex(0xa9adbb),
+            faint: hex(0x6f7380),
+            accent: hex(0x4cc2ff),
+            on_accent: hex(0x00213b),
+            link: hex(0x4cc2ff),
+            income: hex(0x4fd18b),
+            expense: hex(0x46cff4),
+            refund: hex(0xf4b446),
+            purple: hex(0x9b8cff),
+            pink: hex(0xff7aa8),
+            danger: hex(0xc42b1c),
+            on_danger: hex(0xffffff),
+            hover: hex(0x313131),
+            hover_strong: hex(0x3a3a3a),
+            track: hex(0x2c2c2c),
+            control: hex(0x2f2f2f),
+            heat: [
+                h([0x303234, 0x1f3d4c, 0x17506a, 0x0b6489, 0x0a7aa6, 0x1695c4]),
+                h([0x303234, 0x22402f, 0x1c553c, 0x186b4a, 0x1a8258, 0x22a06b]),
+            ],
+        }
+    } else {
+        Pal {
+            dark,
+            bg: hex(0xf3f3f3),
+            panel: hex(0xfafafa),
+            line: hex(0xe3e3e3),
+            ink: hex(0x1b1c22),
+            muted: hex(0x5b5f6d),
+            faint: hex(0x8e92a0),
+            accent: hex(0x0067c0),
+            on_accent: hex(0xffffff),
+            link: hex(0x0067c0),
+            income: hex(0x1f9d55),
+            expense: hex(0x0a8bbd),
+            refund: hex(0xc27a00),
+            purple: hex(0x6a52ec),
+            pink: hex(0xd6336c),
+            danger: hex(0xc42b1c),
+            on_danger: hex(0xffffff),
+            hover: hex(0xececec),
+            hover_strong: hex(0xe4e4e4),
+            track: hex(0xf0f0f0),
+            control: hex(0xffffff),
+            heat: [
+                h([0xf0f0f0, 0xdcedf6, 0xb3dcee, 0x76c0e0, 0x0a8bbd, 0x06648a]),
+                h([0xf0f0f0, 0xdcf1e3, 0xb4e2c4, 0x79c998, 0x1f9d55, 0x15703c]),
+            ],
+        }
+    }
+}
+
+pub const SERIES: [u32; 7] = [
+    0x069fdb, 0x8a77ef, 0xdf992b, 0x0bb771, 0xec5480, 0x517be0, 0x97a4b8,
+];
+
+struct Fonts {
+    sans: SharedString,
+    display: SharedString,
+}
+
+static FONTS: OnceLock<Fonts> = OnceLock::new();
+
+/// Picks the first installed family of each Argus font list.
+pub fn init_fonts(cx: &App) {
+    let names = cx.text_system().all_font_names();
+    let pick = |list: &[&'static str]| -> SharedString {
+        list.iter()
+            .find(|f| names.iter().any(|n| n == *f))
+            .copied()
+            .unwrap_or("Segoe UI")
+            .into()
+    };
+    FONTS.get_or_init(|| Fonts {
+        sans: pick(&["Segoe UI Variable Text", "Segoe UI"]),
+        display: pick(&["Segoe UI Variable Display", "Segoe UI"]),
+    });
+}
+
+pub fn sans() -> SharedString {
+    FONTS.get().map_or("Segoe UI".into(), |f| f.sans.clone())
+}
+
+pub fn display() -> SharedString {
+    FONTS.get().map_or("Segoe UI".into(), |f| f.display.clone())
+}
+
+/// Chinese falls back through these; left to DirectWrite, an English system
+/// locale renders it in the Japanese Yu Gothic UI.
+pub fn fallbacks() -> FontFallbacks {
+    FontFallbacks::from_fonts(vec![
+        "Microsoft YaHei UI".into(),
+        "Microsoft YaHei".into(),
+        "SimHei".into(),
+    ])
+}
+
+/// Equal-width digits, so amounts line up in columns.
+pub fn tabular() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
+}
+
+/// Styles the gpui-component widgets (inputs, buttons, menus, tooltips,
+/// scrollbars) with the palette, the way Argus does.
+pub fn apply(dark: bool, window: &mut Window, cx: &mut App) {
+    Theme::change(
+        if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        },
+        Some(window),
+        cx,
+    );
+    let p = pal(dark);
+    let theme = Theme::global_mut(cx);
+    let mut tokens = theme.semantic_tokens();
+    let c = &mut tokens.colors;
+    c.background = p.bg;
+    c.foreground = p.ink;
+    c.surface = p.panel;
+    c.surface_foreground = p.ink;
+    c.primary = p.accent;
+    c.primary_foreground = p.on_accent;
+    c.secondary = p.control;
+    c.secondary_foreground = p.ink;
+    c.muted = p.track;
+    c.muted_foreground = p.muted;
+    c.accent = p.hover;
+    c.accent_foreground = p.ink;
+    c.destructive = p.danger;
+    c.destructive_foreground = p.on_danger;
+    c.border = p.line;
+    c.input = p.line;
+    c.ring = p.accent;
+    tokens.typography.md.size = gpui::px(13.);
+    tokens.typography.sans = sans();
+    theme.apply_semantic_tokens(&tokens);
+    theme.colors.list_hover = p.hover;
+    theme.colors.danger = p.danger;
+    theme.colors.danger_hover = p.danger;
+    theme.colors.danger_active = p.danger.opacity(0.9);
+    theme.colors.danger_foreground = p.on_danger;
+    theme.tokens = theme.colors.into();
+    Theme::sync_base(cx);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Appearance {
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "跟随系统",
+            Self::Light => "浅色",
+            Self::Dark => "深色",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s.trim() {
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            _ => Self::System,
+        }
+    }
+
+    pub fn is_dark(self, window: &Window) -> bool {
+        match self {
+            Self::System => matches!(
+                window.appearance(),
+                gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+            ),
+            Self::Light => false,
+            Self::Dark => true,
+        }
+    }
+}

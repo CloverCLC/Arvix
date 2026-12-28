@@ -1,0 +1,7 @@
+/target/
+*.exe
+
+# Bank and payment statements are private; never commit them.
+*.csv
+*.xls
+*.xlsx
