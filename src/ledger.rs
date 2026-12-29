@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
-use calamine::{DataType, Reader, Xlsx};
+use calamine::{Data, DataType, Reader, Xls, Xlsx};
 use chrono::{NaiveDate, NaiveDateTime};
 use std::{
     collections::{HashMap, HashSet},
@@ -11,7 +11,12 @@ use std::{
 pub const WX: &str = "微信";
 pub const ALI: &str = "支付宝";
 pub const BANK: &str = "工商银行";
+pub const CCB: &str = "建设银行";
 pub const THS: &str = "同花顺";
+
+pub fn is_bank(src: &str) -> bool {
+    src == BANK || src == CCB
+}
 
 #[derive(Default)]
 pub struct Report {
@@ -39,6 +44,8 @@ pub struct Row {
     pub line: usize,
     key: String,
     card: String,
+    /// Account holder on a bank statement, used to spot transfers to oneself.
+    holder: String,
     balance: Option<i64>,
     fee: i64,
 }
@@ -68,26 +75,35 @@ fn any(s: &str, keys: &[&str]) -> bool {
     keys.iter().any(|k| s.contains(k))
 }
 
+fn sheet_rows(sheet: calamine::Range<Data>) -> Vec<Vec<String>> {
+    sheet
+        .rows()
+        .map(|row| {
+            row.iter()
+                .map(|c| {
+                    if c.is_datetime()
+                        && let Some(t) = c.as_datetime()
+                    {
+                        return t.format("%Y-%m-%d %H:%M:%S").to_string();
+                    }
+                    c.to_string().trim().to_owned()
+                })
+                .collect()
+        })
+        .collect()
+}
+
 fn decode(path: &Path) -> Result<Vec<Vec<String>>> {
     let bytes = fs::read(path)?;
     if bytes.starts_with(b"PK") {
         let mut x: Xlsx<_> = Xlsx::new(Cursor::new(bytes))?;
         let sheet = x.worksheet_range_at(0).context("表格为空")??;
-        return Ok(sheet
-            .rows()
-            .map(|row| {
-                row.iter()
-                    .map(|c| {
-                        if c.is_datetime()
-                            && let Some(t) = c.as_datetime()
-                        {
-                            return t.format("%Y-%m-%d %H:%M:%S").to_string();
-                        }
-                        c.to_string().trim().to_owned()
-                    })
-                    .collect()
-            })
-            .collect());
+        return Ok(sheet_rows(sheet));
+    }
+    if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
+        let mut x: Xls<_> = Xls::new(Cursor::new(bytes))?;
+        let sheet = x.worksheet_range_at(0).context("表格为空")??;
+        return Ok(sheet_rows(sheet));
     }
     let text = match std::str::from_utf8(&bytes) {
         Ok(s) => s.trim_start_matches('\u{feff}').to_owned(),
@@ -122,7 +138,7 @@ pub fn parse(path: &Path, file: usize) -> Result<Vec<Row>> {
             matches!(
                 r.first().map(String::as_str),
                 Some("交易时间" | "交易日期" | "成交日期")
-            )
+            ) || (r.iter().any(|k| k == "序号") && r.iter().any(|k| k == "对方账号与户名"))
         })
         .context("不支持的表头")?;
     let header = &table[i];
@@ -133,17 +149,40 @@ pub fn parse(path: &Path, file: usize) -> Result<Vec<Row>> {
         WX
     } else if has("记账金额(收入)") && has("交易场所") && has("记账金额(支出)") {
         BANK
+    } else if has("对方账号与户名") && has("交易金额") && has("账户余额") {
+        CCB
     } else if has("发生金额") && has("成交日期") {
         THS
     } else {
         bail!("未识别账单格式")
     };
-    let card = table[..i]
-        .iter()
-        .flatten()
-        .find(|v| v.starts_with("卡号"))
-        .cloned()
-        .unwrap_or_default();
+    let preamble = |prefix: &str| {
+        table[..i].iter().flatten().find_map(|v| {
+            v.strip_prefix(prefix)
+                .map(|s| s.trim_start_matches([':', '：']).trim().to_owned())
+        })
+    };
+    let card = if src == CCB {
+        let digits: String = preamble("卡号/账号")
+            .unwrap_or_default()
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect();
+        let tail = digits.get(digits.len().saturating_sub(4)..).unwrap_or("");
+        if tail.is_empty() {
+            String::new()
+        } else {
+            format!("{CCB}****{tail}")
+        }
+    } else {
+        table[..i]
+            .iter()
+            .flatten()
+            .find(|v| v.starts_with("卡号"))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let holder = preamble("客户名称").unwrap_or_default();
     let mut rows = Vec::new();
     let mut bank_total = None;
     let mut occurrences = HashMap::new();
@@ -164,8 +203,12 @@ pub fn parse(path: &Path, file: usize) -> Result<Vec<Row>> {
             bank_total = Some((cents(get("记账金额(收入)"))?, cents(get("记账金额(支出)"))?));
             continue;
         }
+        if src == CCB && first.parse::<usize>().is_err() {
+            continue;
+        }
         let time = match src {
             BANK => NaiveDate::parse_from_str(first, "%Y-%m-%d")?.to_string(),
+            CCB => ccb_date(get("交易日期"))?,
             THS => format!(
                 "{} {}",
                 NaiveDate::parse_from_str(first, "%Y%m%d")?,
@@ -216,6 +259,35 @@ pub fn parse(path: &Path, file: usize) -> Result<Vec<Row>> {
                 r.method = get("交易场所").into();
                 r.desc = get("交易详情").into();
             }
+            CCB => {
+                ensure!(
+                    matches!(get("币别"), "人民币元" | "人民币"),
+                    "仅支持人民币记账"
+                );
+                let signed = cents(get("交易金额"))?;
+                r.raw = if signed > 0 { "收入" } else { "支出" }.into();
+                r.amount = signed.abs();
+                r.balance = Some(cents(get("账户余额"))?);
+                r.card = card.clone();
+                r.holder = holder.clone();
+                let party = get("对方账号与户名");
+                let (acct, name) = party.split_once('/').unwrap_or(("", party));
+                r.party = if name.trim().is_empty() {
+                    party.into()
+                } else {
+                    name.trim().into()
+                };
+                r.method = acct.trim().into();
+                r.cat = get("摘要").into();
+                let place = get("交易地点/附言");
+                r.desc = if place == "***" { "" } else { place }.into();
+                r.key = format!(
+                    "{card}:{}:{}:{signed}:{}",
+                    r.time,
+                    get("序号"),
+                    get("账户余额")
+                );
+            }
             _ => {
                 let signed = cents(get("发生金额"))?;
                 r.amount = signed.abs();
@@ -242,7 +314,30 @@ pub fn parse(path: &Path, file: usize) -> Result<Vec<Row>> {
                 .map(|r| r.amount)
                 .sum::<i64>()
         };
-        ensure!((sum("收入"), sum("支出")) == totals, "工行合计校验不通过");
+        ensure!(
+            (sum("收入"), sum("支出")) == totals,
+            "{}合计校验不通过",
+            if src == CCB { "建行" } else { "工行" }
+        );
+    }
+    if src == CCB
+        && let Some(text) = table[..i].iter().flatten().find(|t| t.contains("总支出"))
+    {
+        let grab = |label: &str| {
+            text.split_once(label)
+                .and_then(|(_, rest)| rest.split_whitespace().next())
+                .map(cents)
+                .transpose()
+        };
+        if let (Some(out), Some(inc)) = (grab("总支出：")?, grab("总收入：")?) {
+            let sum = |dir: &str| {
+                rows.iter()
+                    .filter(|r| r.raw == dir)
+                    .map(|r| r.amount)
+                    .sum::<i64>()
+            };
+            ensure!((sum("收入"), sum("支出")) == (inc, out), "建行合计校验不通过");
+        }
     }
     if let Some(n) = table[..i].iter().flatten().find_map(|t| {
         t.strip_prefix('共')?
@@ -254,6 +349,16 @@ pub fn parse(path: &Path, file: usize) -> Result<Vec<Row>> {
         ensure!(rows.len() == n, "账单笔数校验不通过");
     }
     Ok(rows)
+}
+
+fn ccb_date(value: &str) -> Result<String> {
+    let digits: String = value.chars().filter(char::is_ascii_digit).collect();
+    let date = if digits.len() >= 8 {
+        NaiveDate::parse_from_str(&digits[..8], "%Y%m%d")
+    } else {
+        NaiveDate::parse_from_str(value, "%Y-%m-%d")
+    }?;
+    Ok(date.to_string())
 }
 
 fn classify(r: &Row, returns: &HashSet<String>, owners: &HashSet<String>) -> &'static str {
@@ -292,7 +397,7 @@ fn classify(r: &Row, returns: &HashSet<String>, owners: &HashSet<String>) -> &'s
                 return "退款";
             }
         }
-        BANK => {
+        BANK | CCB => {
             if any(
                 &desc,
                 &[
@@ -311,12 +416,13 @@ fn classify(r: &Row, returns: &HashSet<String>, owners: &HashSet<String>) -> &'s
                     "京东金融",
                     "支付宝小荷包",
                 ],
-            ) || matches!(&*r.cat, "支付宝" | "充值" | "金融付款")
+            ) || matches!(&*r.cat, "支付宝" | "充值" | "金融付款" | "支付机构提现")
                 || owners.contains(&r.party)
+                || (!r.holder.is_empty() && r.party == r.holder)
             {
                 return "划转";
             }
-            if matches!(&*r.cat, "退货" | "退款") {
+            if matches!(&*r.cat, "退货" | "退款" | "消费退货") {
                 return "退款";
             }
         }
@@ -391,16 +497,21 @@ fn reconcile(rows: &mut [Row]) {
         .filter(|r| r.src == ALI && r.status == "退款成功")
         .filter_map(|r| r.key.split_once('_').map(|p| p.0.to_owned()))
         .collect();
-    let owners: HashSet<_> = rows
+    let mut owners: HashSet<_> = rows
         .iter()
         .filter(|r| {
-            r.src == BANK
+            is_bank(r.src)
                 && r.desc.contains("支付宝余额提现")
                 && r.desc.starts_with(&r.party)
                 && !r.party.is_empty()
         })
         .map(|r| r.party.clone())
         .collect();
+    owners.extend(
+        rows.iter()
+            .filter(|r| !r.holder.is_empty())
+            .map(|r| r.holder.clone()),
+    );
     let mut ranges = HashMap::new();
     for r in rows.iter_mut() {
         r.kind = classify(r, &refunds, &owners);
@@ -412,10 +523,10 @@ fn reconcile(rows: &mut [Row]) {
     let mut used = HashSet::new();
     for i in 0..rows.len() {
         let b = &rows[i];
-        if b.src != BANK || b.amount == 0 {
+        if !is_bank(b.src) || b.amount == 0 {
             continue;
         }
-        let text = format!("{} {} {}", b.cat, b.method, b.desc);
+        let text = format!("{} {} {} {}", b.cat, b.method, b.desc, b.party);
         let channel = if text.contains("银证") {
             THS
         } else if text.contains("QQ钱包") {
@@ -424,7 +535,17 @@ fn reconcile(rows: &mut [Row]) {
             WX
         } else if any(&text, &["支付宝", "余额宝"]) {
             ALI
-        } else if matches!(b.cat.as_str(), "无卡支付" | "退货" | "网转" | "他行汇入") {
+        } else if b.src == BANK
+            && matches!(b.cat.as_str(), "无卡支付" | "退货" | "网转" | "他行汇入")
+        {
+            ""
+        } else if b.src == CCB
+            && matches!(
+                b.cat.as_str(),
+                "消费" | "消费退货" | "充值" | "支付机构提现" | "缴费" | "还款"
+            )
+        {
+            // CCB masks the channel; match any wallet row paid with this card.
             ""
         } else {
             continue;
@@ -435,7 +556,7 @@ fn reconcile(rows: &mut [Row]) {
             .iter()
             .enumerate()
             .find(|(j, r)| {
-                if r.src == BANK
+                if is_bank(r.src)
                     || (!channel.is_empty() && channel != r.src)
                     || r.time.get(..10) != Some(day)
                     || r.amount - r.fee != b.amount
@@ -458,7 +579,7 @@ fn reconcile(rows: &mut [Row]) {
                 let to_card =
                     r.cat == "零钱提现" || any(&r.desc, &["提现-实时提现", "转出到银行卡"]);
                 let card = format!("{} {}", r.method, r.party);
-                if !card.contains(BANK) && !(channel == ALI && r.desc == "充值-普通充值") {
+                if !card.contains(b.src) && !(channel == ALI && r.desc == "充值-普通充值") {
                     return false;
                 }
                 if let Some((_, tail)) = b.card.split_once("****")
@@ -476,7 +597,7 @@ fn reconcile(rows: &mut [Row]) {
             .map(|(j, _)| j);
         if let Some(j) = found {
             used.insert(j);
-            rows[j].reason = "工行同日同额匹配".into();
+            rows[j].reason = "银行同日同额匹配".into();
             rows[i].reason = format!("按{}记录计算", rows[j].src);
             rows[i].kind = "重复";
         } else if !channel.is_empty()
@@ -594,5 +715,25 @@ mod tests {
         assert_eq!(rows[0].kind, "支出");
         assert_eq!(rows[1].kind, "待核");
         assert_eq!(rows[3].kind, "待核");
+    }
+
+    #[test]
+    fn ccb_card_payment_matches_the_wallet_row() {
+        let mut payment = row(ALI, "支出", 1467);
+        payment.method = "建设银行储蓄卡(2970)".into();
+        payment.time = "2026-11-05 12:00:00".into();
+        let mut bank = row(CCB, "支出", 1467);
+        bank.cat = "消费".into();
+        bank.card = "建设银行****2970".into();
+        bank.time = "2026-11-05".into();
+        let mut cash = row(CCB, "支出", 500);
+        cash.cat = "消费".into();
+        cash.card = "建设银行****2970".into();
+        cash.time = "2026-11-05".into();
+        let mut rows = [payment, bank, cash];
+        reconcile(&mut rows);
+        assert_eq!(rows[0].kind, "支出");
+        assert_eq!(rows[1].kind, "重复");
+        assert_eq!(rows[2].kind, "支出");
     }
 }

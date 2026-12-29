@@ -527,7 +527,7 @@ impl Arvix {
     }
 
     fn source_picker(&self, tx: &Tx) -> impl IntoElement {
-        let sources: Vec<&'static str> = [ledger::WX, ledger::ALI, ledger::BANK, ledger::THS]
+        let sources: Vec<&'static str> = [ledger::WX, ledger::ALI, ledger::BANK, ledger::CCB, ledger::THS]
             .into_iter()
             .filter(|s| self.report.rows.iter().any(|r| r.src == *s))
             .collect();
@@ -591,7 +591,7 @@ impl Arvix {
             "尚未导入数据 · 仅在本机处理 · 人民币".to_owned()
         } else {
             format!(
-                "{} 至 {}  /  {} 条流水 · {} 份账单 · {} 条工行配对 · {} 条银行待核 · 数据仅保存在本机",
+                "{} 至 {}  /  {} 条流水 · {} 份账单 · {} 条银行配对 · {} 条银行待核 · 数据仅保存在本机",
                 self.start,
                 self.end,
                 rep.rows.len(),

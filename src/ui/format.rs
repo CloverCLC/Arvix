@@ -45,7 +45,11 @@ pub(super) fn label(kind: &str) -> &str {
 }
 
 pub(super) fn src_short(src: &str) -> &str {
-    if src == ledger::BANK { "工行" } else { src }
+    match src {
+        s if s == ledger::BANK => "工行",
+        s if s == ledger::CCB => "建行",
+        s => s,
+    }
 }
 
 #[derive(Default, Clone, Copy)]
