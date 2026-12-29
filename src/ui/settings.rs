@@ -95,7 +95,7 @@ impl Arvix {
                 (Some(a), Some(b)) => format!("{} 至 {}", &a.time[..10], &b.time[..10]),
                 _ => "无新增流水".into(),
             };
-            let src = mine.first().map(|r| r.src).unwrap_or("");
+            let src = mine.first().map(|r| r.src.as_str()).unwrap_or("");
             panel = panel.child(rule(&p)).child(
                 div()
                     .flex()
@@ -308,7 +308,8 @@ impl Arvix {
                     .child(rule(&p).my(px(10.)))
                     .child(line("微信支付账单（XLSX） · 支付宝账单（CSV）"))
                     .child(line("工商银行明细（CSV） · 建设银行活期明细（XLS）"))
-                    .child(line("同花顺资金流水（XLS）")),
+                    .child(line("同花顺资金流水（XLS）"))
+                    .child(line("其他表格会先自动识别并预览，确认后记住，下次同样表头直接导入")),
             )
     }
 }

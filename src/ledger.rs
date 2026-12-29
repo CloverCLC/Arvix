@@ -15,7 +15,7 @@ pub const CCB: &str = "建设银行";
 pub const THS: &str = "同花顺";
 
 pub fn is_bank(src: &str) -> bool {
-    src == BANK || src == CCB
+    !matches!(src, WX | ALI | THS)
 }
 
 #[derive(Default)]
@@ -27,9 +27,9 @@ pub struct Report {
     pub paths: Vec<PathBuf>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Row {
-    pub src: &'static str,
+    pub src: String,
     pub time: String,
     pub raw: String,
     pub amount: i64,
@@ -42,12 +42,28 @@ pub struct Row {
     pub reason: String,
     pub file: usize,
     pub line: usize,
-    key: String,
-    card: String,
+    pub(crate) key: String,
+    pub(crate) card: String,
     /// Account holder on a bank statement, used to spot transfers to oneself.
-    holder: String,
-    balance: Option<i64>,
-    fee: i64,
+    pub(crate) holder: String,
+    pub(crate) balance: Option<i64>,
+    pub(crate) fee: i64,
+}
+
+impl Row {
+    pub(crate) fn finish_bank(&mut self, card: String, holder: String, balance: Option<i64>) {
+        self.card = card;
+        self.holder = holder;
+        self.balance = balance;
+        self.key = format!(
+            "{}:{}:{}:{}:{}",
+            self.src, self.time, self.amount, self.party, self.line
+        );
+    }
+}
+
+pub(crate) fn parse_cents(value: &str) -> Result<i64> {
+    cents(value)
 }
 
 fn cents(value: &str) -> Result<i64> {
@@ -93,7 +109,7 @@ fn sheet_rows(sheet: calamine::Range<Data>) -> Vec<Vec<String>> {
         .collect()
 }
 
-fn decode(path: &Path) -> Result<Vec<Vec<String>>> {
+pub(crate) fn decode(path: &Path) -> Result<Vec<Vec<String>>> {
     let bytes = fs::read(path)?;
     if bytes.starts_with(b"PK") {
         let mut x: Xlsx<_> = Xlsx::new(Cursor::new(bytes))?;
@@ -128,6 +144,28 @@ fn decode(path: &Path) -> Result<Vec<Vec<String>>> {
             Ok(record.iter().map(|x| x.trim().to_owned()).collect())
         })
         .collect()
+}
+
+pub fn unknown_format(err: &anyhow::Error) -> bool {
+    let text = format!("{err:#}");
+    text.contains("不支持的表头") || text.contains("未识别账单格式")
+}
+
+pub fn parse_any(path: &Path, file: usize, maps: &[crate::guess::Map]) -> Result<Vec<Row>> {
+    match parse(path, file) {
+        Ok(rows) => Ok(rows),
+        Err(err) if unknown_format(&err) => {
+            let table = decode(path)?;
+            let map = maps
+                .iter()
+                .find(|m| crate::guess::fits(&table, m))
+                .cloned()
+                .or_else(|| crate::guess::detect(&table).ok().map(|g| g.map))
+                .context("未识别账单格式")?;
+            crate::guess::apply(&table, &map, file)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 pub fn parse(path: &Path, file: usize) -> Result<Vec<Row>> {
@@ -217,7 +255,7 @@ pub fn parse(path: &Path, file: usize) -> Result<Vec<Row>> {
             _ => NaiveDateTime::parse_from_str(first, "%Y-%m-%d %H:%M:%S")?.to_string(),
         };
         let mut r = Row {
-            src,
+            src: src.into(),
             time,
             line: idx + 1,
             file,
@@ -366,7 +404,7 @@ fn classify(r: &Row, returns: &HashSet<String>, owners: &HashSet<String>) -> &'s
     if r.amount == 0 {
         return "不计";
     }
-    match r.src {
+    match r.src.as_str() {
         THS => return "划转",
         WX => {
             if r.cat.contains("退款") {
@@ -397,7 +435,7 @@ fn classify(r: &Row, returns: &HashSet<String>, owners: &HashSet<String>) -> &'s
                 return "退款";
             }
         }
-        BANK | CCB => {
+        src if is_bank(src) => {
             if any(
                 &desc,
                 &[
@@ -500,7 +538,7 @@ fn reconcile(rows: &mut [Row]) {
     let mut owners: HashSet<_> = rows
         .iter()
         .filter(|r| {
-            is_bank(r.src)
+            is_bank(&r.src)
                 && r.desc.contains("支付宝余额提现")
                 && r.desc.starts_with(&r.party)
                 && !r.party.is_empty()
@@ -516,14 +554,14 @@ fn reconcile(rows: &mut [Row]) {
     for r in rows.iter_mut() {
         r.kind = classify(r, &refunds, &owners);
         let range = ranges
-            .entry(r.src)
+            .entry(r.src.clone())
             .or_insert((r.time[..10].to_string(), r.time[..10].to_string()));
         range.1 = r.time[..10].to_string();
     }
     let mut used = HashSet::new();
     for i in 0..rows.len() {
         let b = &rows[i];
-        if !is_bank(b.src) || b.amount == 0 {
+        if !is_bank(&b.src) || b.amount == 0 {
             continue;
         }
         let text = format!("{} {} {} {}", b.cat, b.method, b.desc, b.party);
@@ -547,6 +585,9 @@ fn reconcile(rows: &mut [Row]) {
         {
             // CCB masks the channel; match any wallet row paid with this card.
             ""
+        } else if b.src != BANK {
+            // Other banks often hide the channel too; pair by card, day and amount.
+            ""
         } else {
             continue;
         };
@@ -556,7 +597,7 @@ fn reconcile(rows: &mut [Row]) {
             .iter()
             .enumerate()
             .find(|(j, r)| {
-                if is_bank(r.src)
+                if is_bank(&r.src)
                     || (!channel.is_empty() && channel != r.src)
                     || r.time.get(..10) != Some(day)
                     || r.amount - r.fee != b.amount
@@ -579,7 +620,11 @@ fn reconcile(rows: &mut [Row]) {
                 let to_card =
                     r.cat == "零钱提现" || any(&r.desc, &["提现-实时提现", "转出到银行卡"]);
                 let card = format!("{} {}", r.method, r.party);
-                if !card.contains(b.src) && !(channel == ALI && r.desc == "充值-普通充值") {
+                let named = card.contains(&b.src)
+                    || b.card
+                        .split_once("****")
+                        .is_some_and(|(_, tail)| !tail.is_empty() && card.contains(tail.trim()));
+                if !named && !(channel == ALI && r.desc == "充值-普通充值") {
                     return false;
                 }
                 if let Some((_, tail)) = b.card.split_once("****")
@@ -618,17 +663,17 @@ fn reconcile(rows: &mut [Row]) {
     }
 }
 
-pub fn build(paths: &[PathBuf]) -> Report {
+pub fn build_with(paths: &[PathBuf], maps: &[crate::guess::Map]) -> Report {
     let mut report = Report::default();
     let mut keys = HashSet::new();
     for path in paths {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
-        match parse(path, report.files.len()) {
+        match parse_any(path, report.files.len(), maps) {
             Ok(rows) => {
                 report.files.push(name);
                 report.paths.push(path.clone());
                 for r in rows {
-                    if keys.insert((r.src, r.key.clone())) {
+                    if keys.insert((r.src.clone(), r.key.clone())) {
                         report.rows.push(r)
                     } else {
                         report.duplicates += 1
@@ -649,9 +694,9 @@ pub fn build(paths: &[PathBuf]) -> Report {
 mod tests {
     use super::*;
 
-    fn row(src: &'static str, raw: &str, amount: i64) -> Row {
+    fn row(src: &str, raw: &str, amount: i64) -> Row {
         Row {
-            src,
+            src: src.into(),
             amount,
             raw: raw.into(),
             time: "2026-12-03 12:30:00".into(),

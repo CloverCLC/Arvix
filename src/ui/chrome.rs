@@ -527,25 +527,40 @@ impl Arvix {
     }
 
     fn source_picker(&self, tx: &Tx) -> impl IntoElement {
-        let sources: Vec<&'static str> = [ledger::WX, ledger::ALI, ledger::BANK, ledger::CCB, ledger::THS]
+        let mut sources: Vec<String> = [ledger::WX, ledger::ALI, ledger::BANK, ledger::CCB, ledger::THS]
             .into_iter()
             .filter(|s| self.report.rows.iter().any(|r| r.src == *s))
+            .map(str::to_owned)
             .collect();
-        let current = self.source;
+        for row in &self.report.rows {
+            if !sources.iter().any(|s| s == &row.src) {
+                sources.push(row.src.clone());
+            }
+        }
+        let current = self.source.clone();
         let tx = tx.clone();
         div().occlude().child(
             Button::new("source")
                 .outline()
-                .child(bar_text(current.unwrap_or("所有来源")))
+                .child(bar_text(current.clone().unwrap_or_else(|| "所有来源".into())))
                 .h(px(BAR_H))
                 .dropdown_caret(true)
                 .dropdown_menu(move |mut menu, _, _| {
-                    for s in std::iter::once(None).chain(sources.iter().map(|s| Some(*s))) {
+                    let all = tx.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new("所有来源")
+                            .checked(current.is_none())
+                            .on_click(move |_, window, cx| all.send(Act::Source(None), window, cx)),
+                    );
+                    for s in &sources {
                         let tx = tx.clone();
+                        let name = s.clone();
                         menu = menu.item(
-                            PopupMenuItem::new(s.unwrap_or("所有来源"))
-                                .checked(s == current)
-                                .on_click(move |_, window, cx| tx.send(Act::Source(s), window, cx)),
+                            PopupMenuItem::new(s.clone())
+                                .checked(current.as_deref() == Some(s.as_str()))
+                                .on_click(move |_, window, cx| {
+                                    tx.send(Act::Source(Some(name.clone())), window, cx)
+                                }),
                         );
                     }
                     menu

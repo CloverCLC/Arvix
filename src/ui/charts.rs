@@ -880,7 +880,7 @@ impl Arvix {
                         .bg(p.hover)
                         .text_size(px(12.))
                         .text_color(p.link)
-                        .child(src_short(r.src).to_owned()),
+                        .child(src_short(&r.src).to_owned()),
                 )
                 .child(
                     div()

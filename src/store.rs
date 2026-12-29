@@ -191,6 +191,17 @@ impl Store {
         self.root.join("imports")
     }
 
+    pub fn maps(&self) -> Vec<crate::guess::Map> {
+        crate::guess::load_maps(&self.root.join("formats.txt"))
+    }
+
+    pub fn remember(&self, map: crate::guess::Map) -> Result<()> {
+        let mut maps = self.maps();
+        maps.retain(|m| m.header != map.header);
+        maps.push(map);
+        crate::guess::save_maps(&self.root.join("formats.txt"), &maps)
+    }
+
     pub fn files(&self) -> Vec<PathBuf> {
         let mut out = Vec::new();
         for dir in fs::read_dir(self.imports()).into_iter().flatten().flatten() {
@@ -207,16 +218,23 @@ impl Store {
         out
     }
 
-    pub fn import(&self, inputs: &[PathBuf]) -> Imported {
-        let mut result = Imported::default();
+    pub fn gather(inputs: &[PathBuf]) -> (Vec<PathBuf>, Vec<String>) {
         let mut paths = Vec::new();
+        let mut failed = Vec::new();
         for p in inputs {
             if let Err(e) = collect(p, &mut paths) {
-                result.failed.push(format!("{}：{e:#}", p.display()));
+                failed.push(format!("{}：{e:#}", p.display()));
             }
         }
         paths.sort();
         paths.dedup();
+        (paths, failed)
+    }
+
+    pub fn import(&self, inputs: &[PathBuf]) -> Imported {
+        let mut result = Imported::default();
+        let (paths, failed) = Self::gather(inputs);
+        result.failed = failed;
         if paths.is_empty() && result.failed.is_empty() {
             result
                 .failed
@@ -234,7 +252,7 @@ impl Store {
     }
 
     fn copy_in(&self, path: &Path, name: &str) -> Result<bool> {
-        ledger::parse(path, 0)?;
+        ledger::parse_any(path, 0, &self.maps())?;
         let bytes = fs::read(path)?;
         let dir = self.imports().join(format!("{:016x}", fnv(&bytes)));
         if dir.exists() {

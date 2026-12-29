@@ -297,7 +297,7 @@ impl Arvix {
                         .text_color(p.muted)
                         .child(r.time.get(11..).unwrap_or("").to_owned()),
                 ),
-            two_lines(&p, r.src, r.raw.clone()),
+            two_lines(&p, r.src.clone(), r.raw.clone()),
             two_lines(&p, who, desc.to_owned()),
             two_lines(&p, r.cat.clone(), method.to_owned()),
             div()
