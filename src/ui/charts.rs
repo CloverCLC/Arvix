@@ -99,7 +99,11 @@ fn donut(fracs: Vec<f32>, hovered: Option<usize>) -> impl IntoElement {
                 );
                 angle += sweep;
                 let steps = ((a1 - a0) / 0.03).ceil().max(2.) as usize;
-                let width = if hovered == Some(i) { DONUT_W + 5. } else { DONUT_W };
+                let width = if hovered == Some(i) {
+                    DONUT_W + 5.
+                } else {
+                    DONUT_W
+                };
                 let mut path = PathBuilder::stroke(px(width));
                 for k in 0..=steps {
                     let a = a0 + (a1 - a0) * k as f32 / steps as f32;
@@ -125,7 +129,11 @@ impl Arvix {
         let names = ["支出", "收入", "退款", "净额", "流水"];
         let tints = [p.expense, p.income, p.refund, p.purple, p.blue];
         let mut series: Vec<(String, Sum)> = vec![];
-        for (k, s) in v.days.iter().filter(|(k, _)| *k >= self.start && *k <= self.end) {
+        for (k, s) in v
+            .days
+            .iter()
+            .filter(|(k, _)| *k >= self.start && *k <= self.end)
+        {
             // A year of days is too dense for a sparkline; it shows months.
             let key = if self.yearly { &k[..7] } else { k.as_str() };
             match series.last_mut() {
@@ -150,7 +158,13 @@ impl Arvix {
                 let tint = tints[i];
                 let vals: Vec<f32> = series
                     .iter()
-                    .map(|(_, s)| if i == 4 { s.n as f32 } else { s.get(name) as f32 })
+                    .map(|(_, s)| {
+                        if i == 4 {
+                            s.n as f32
+                        } else {
+                            s.get(name) as f32
+                        }
+                    })
                     .collect();
                 let value = if i == 4 {
                     v.view.len().to_string()
@@ -577,20 +591,24 @@ impl Arvix {
                 .when(sel, |d| d.bg(p.hover))
                 .tooltip(tip(sum_tip(&key, s)))
                 .when(*ok, move |d| {
-                    d.cursor_pointer()
-                        .hover(move |s| s.bg(p.hover))
-                        .on_click(move |_, window, cx| {
+                    d.cursor_pointer().hover(move |s| s.bg(p.hover)).on_click(
+                        move |_, window, cx| {
                             if monthly {
                                 tx.send(Act::Month(key.clone()), window, cx);
                                 tx.send(
-                                    if yearly { Act::Yearly(false) } else { Act::Monthly(false) },
+                                    if yearly {
+                                        Act::Yearly(false)
+                                    } else {
+                                        Act::Monthly(false)
+                                    },
                                     window,
                                     cx,
                                 );
                             } else {
                                 tx.send(Act::Day(key.clone()), window, cx);
                             }
-                        })
+                        },
+                    )
                 })
                 .child(bar(s.inc, p.income))
                 .child(bar(s.out, p.expense))
@@ -746,7 +764,10 @@ impl Arvix {
         let pct = |n: i64| format!("{:.1}%", 100.0 * n as f64 / total as f64);
         let (label, amount) = match hovered {
             Some(i) => (format!("{} · {}", arr[i].0, pct(arr[i].1)), money(arr[i].1)),
-            None => (format!("{}{}（元）", self.scope_word(), self.heat), money(total)),
+            None => (
+                format!("{}{}（元）", self.scope_word(), self.heat),
+                money(total),
+            ),
         };
         let bounds = self.pie_bounds.clone();
         let hit_fracs = fracs.clone();
@@ -797,42 +818,51 @@ impl Arvix {
                     this.act(Act::Pick(Some(pick.clone())), window, cx);
                 }
             }));
-        let legend = arr.iter().zip(picks).enumerate().map(|(i, ((name, n, names), pick))| {
-            let sel = self.pick.as_ref() == Some(&pick);
-            let color = if sel { p.link } else { p.ink };
-            div()
-                .id(("legend", i))
-                .h(px(28.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(6.))
-                .rounded(px(5.))
-                .cursor_pointer()
-                .when(sel || hovered == Some(i), |d| d.bg(p.hover))
-                .hover(move |s| s.bg(p.hover))
-                .tooltip(tip(format!("查看 {} 的明细", names.join("、"))))
-                .on_click(tx.click(Act::Pick(Some(pick))))
-                .child(swatch(hex(SERIES[i % SERIES.len()])))
-                .child(clip(name.clone()).flex_1().text_size(px(13.5)).text_color(color))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(13.5))
-                        .text_color(color)
-                        .child(money(*n)),
-                )
-                .child(
-                    div()
-                        .w(px(46.))
-                        .flex_shrink_0()
-                        .flex()
-                        .justify_end()
-                        .text_size(px(12.))
-                        .text_color(p.muted)
-                        .child(pct(*n)),
-                )
-        });
+        let legend = arr
+            .iter()
+            .zip(picks)
+            .enumerate()
+            .map(|(i, ((name, n, names), pick))| {
+                let sel = self.pick.as_ref() == Some(&pick);
+                let color = if sel { p.link } else { p.ink };
+                div()
+                    .id(("legend", i))
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(6.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .when(sel || hovered == Some(i), |d| d.bg(p.hover))
+                    .hover(move |s| s.bg(p.hover))
+                    .tooltip(tip(format!("查看 {} 的明细", names.join("、"))))
+                    .on_click(tx.click(Act::Pick(Some(pick))))
+                    .child(swatch(hex(SERIES[i % SERIES.len()])))
+                    .child(
+                        clip(name.clone())
+                            .flex_1()
+                            .text_size(px(13.5))
+                            .text_color(color),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(13.5))
+                            .text_color(color)
+                            .child(money(*n)),
+                    )
+                    .child(
+                        div()
+                            .w(px(46.))
+                            .flex_shrink_0()
+                            .flex()
+                            .justify_end()
+                            .text_size(px(12.))
+                            .text_color(p.muted)
+                            .child(pct(*n)),
+                    )
+            });
         div()
             .flex()
             .flex_col()
@@ -912,10 +942,7 @@ impl Arvix {
                     .flex()
                     .items_center()
                     .mb(px(4.))
-                    .child(title(
-                        &p,
-                        format!("{}大额收支", self.scope_word()),
-                    ))
+                    .child(title(&p, format!("{}大额收支", self.scope_word())))
                     .child(div().flex_1())
                     .child(
                         link("all-ledger", &p, "全部明细 →")
@@ -985,12 +1012,12 @@ impl Arvix {
                     .when(key == self.month, |d| d.bg(p.hover))
                     .when(ok, |d| {
                         let key = key.clone();
-                        d.cursor_pointer()
-                            .hover(move |s| s.bg(p.hover))
-                            .on_click(move |_, window, cx| {
+                        d.cursor_pointer().hover(move |s| s.bg(p.hover)).on_click(
+                            move |_, window, cx| {
                                 tx.send(Act::Month(key.clone()), window, cx);
                                 tx.send(Act::Page(Page::Calendar), window, cx);
-                            })
+                            },
+                        )
                     })
                     .child(cell(0, format!("{}月", m + 1), c(p.ink)))
                     .child(cell(1, money(s.inc), c(p.income)))

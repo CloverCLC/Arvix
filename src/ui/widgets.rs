@@ -1,7 +1,8 @@
 //! Shared building blocks: cards, titles, buttons, links and segmented controls.
 
 use gpui::{
-    AnyView, App, ClickEvent, Div, ElementId, FontWeight, InteractiveElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    AnyView, App, ClickEvent, Div, ElementId, FontWeight, InteractiveElement, ParentElement,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder, px,
 };
 use gpui_component::tooltip::Tooltip;
@@ -89,7 +90,11 @@ pub fn button(
         .child(text.into())
 }
 
-pub fn danger_button(id: impl Into<ElementId>, p: &Pal, text: impl Into<SharedString>) -> Stateful<Div> {
+pub fn danger_button(
+    id: impl Into<ElementId>,
+    p: &Pal,
+    text: impl Into<SharedString>,
+) -> Stateful<Div> {
     button(id, p, text, true)
         .bg(p.danger)
         .border_color(p.danger)
@@ -141,9 +146,7 @@ pub fn seg(
                 .text_size(px(12.5))
                 .text_color(if sel { p.ink } else { p.muted })
                 .when(sel, |d| {
-                    d.bg(p.control)
-                        .shadow_xs()
-                        .font_weight(FontWeight::MEDIUM)
+                    d.bg(p.control).shadow_xs().font_weight(FontWeight::MEDIUM)
                 })
                 .when(!sel, move |d| {
                     d.cursor_pointer()

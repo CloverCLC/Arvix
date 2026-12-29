@@ -1,6 +1,7 @@
+//! Arvix: a local desktop app for reconciling payment and bank statements.
+
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod guess;
 mod ledger;
 mod store;
 mod ui;
@@ -48,11 +49,7 @@ fn main() {
             })
             .detach();
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::centered(
-                    None,
-                    size(px(1440.), px(920.)),
-                    cx,
-                )),
+                window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(920.)), cx)),
                 window_min_size: Some(size(px(980.), px(640.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Arvix".into()),

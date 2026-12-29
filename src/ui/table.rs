@@ -167,8 +167,14 @@ impl Arvix {
             )
         };
         let header = columns(
-            ["日期 / 时间", "来源", "对方 / 说明", "分类 / 支付方式", "金额（元）"]
-                .map(|n| div().flex().flex_col().child(n)),
+            [
+                "日期 / 时间",
+                "来源",
+                "对方 / 说明",
+                "分类 / 支付方式",
+                "金额（元）",
+            ]
+            .map(|n| div().flex().flex_col().child(n)),
         )
         .h(px(30.))
         .flex_shrink_0()

@@ -39,7 +39,11 @@ impl Arvix {
             .on_click(tx.click(Act::DataOpen(!open)))
             .child(
                 Icon::empty()
-                    .path(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" })
+                    .path(if open {
+                        "icons/chevron-down.svg"
+                    } else {
+                        "icons/chevron-right.svg"
+                    })
                     .size(px(14.))
                     .text_color(p.muted),
             )
@@ -52,13 +56,19 @@ impl Arvix {
             )))
             .child(muted(
                 &p,
-                if open { "收起".to_owned() } else { format!("展开 {} 份账单", rep.files.len()) },
+                if open {
+                    "收起".to_owned()
+                } else {
+                    format!("展开 {} 份账单", rep.files.len())
+                },
                 12.5,
             ));
         let mut panel = div().flex().flex_col().gap(px(6.)).child(head);
         if let Some(store) = &self.store {
             let small = |id: &'static str, text: &'static str, act: Act| {
-                link(id, &p, text).text_size(px(12.5)).on_click(tx.click(act))
+                link(id, &p, text)
+                    .text_size(px(12.5))
+                    .on_click(tx.click(act))
             };
             let movable = store.origin != Origin::Env;
             let at_default = store::default_root().is_none_or(|d| d == store.root);
@@ -67,15 +77,17 @@ impl Arvix {
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .child(
-                        muted(&p, format!("保存位置：{}", store.root.display()), 12.5).min_w_0(),
-                    )
+                    .child(muted(&p, format!("保存位置：{}", store.root.display()), 12.5).min_w_0())
                     .child(small("open-dir", "打开文件夹", Act::OpenDir))
-                    .when(movable, |d| d.child(small("move-data", "更改位置", Act::MoveData)))
+                    .when(movable, |d| {
+                        d.child(small("move-data", "更改位置", Act::MoveData))
+                    })
                     .when(movable && !at_default, |d| {
                         d.child(small("default-data", "恢复默认位置", Act::DefaultData))
                     })
-                    .when(!movable, |d| d.child(muted(&p, "由 ARVIX_HOME 环境变量指定", 12.5))),
+                    .when(!movable, |d| {
+                        d.child(muted(&p, "由 ARVIX_HOME 环境变量指定", 12.5))
+                    }),
             );
         }
         if !open {

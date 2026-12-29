@@ -1,6 +1,6 @@
 //! Guess a column mapping for a statement whose headers Arvix does not already know.
 
-use crate::ledger::{self, Row};
+use super::{Row, decode, parse_cents};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{NaiveDate, NaiveDateTime};
 use std::path::Path;
@@ -52,7 +52,7 @@ pub struct Guess {
 }
 
 pub fn inspect(path: &Path) -> Result<Guess> {
-    let table = ledger::decode(path)?;
+    let table = decode(path)?;
     detect(&table)
 }
 
@@ -63,16 +63,33 @@ pub fn fits(table: &[Vec<String>], map: &Map) -> bool {
 pub fn detect(table: &[Vec<String>]) -> Result<Guess> {
     let hi = header_row(table).context("找不到表头")?;
     let header = table[hi].clone();
-    let date = best(&header, &["交易日期", "记账日期", "入账日期", "交易时间", "日期"])
-        .context("认不出日期列")?;
+    let date = best(
+        &header,
+        &["交易日期", "记账日期", "入账日期", "交易时间", "日期"],
+    )
+    .context("认不出日期列")?;
     let time = best(&header, &["交易时间", "记账时间", "时间"]).filter(|&i| i != date);
     let income = best(
         &header,
-        &["记账金额(收入)", "收入金额", "贷方发生额", "贷方金额", "存入金额", "收入"],
+        &[
+            "记账金额(收入)",
+            "收入金额",
+            "贷方发生额",
+            "贷方金额",
+            "存入金额",
+            "收入",
+        ],
     );
     let expense = best(
         &header,
-        &["记账金额(支出)", "支出金额", "借方发生额", "借方金额", "取出金额", "支出"],
+        &[
+            "记账金额(支出)",
+            "支出金额",
+            "借方发生额",
+            "借方金额",
+            "取出金额",
+            "支出",
+        ],
     );
     let direction = best(&header, &["收/支", "借贷标志", "借贷", "收支", "方向"]);
     let amount = best(
@@ -98,7 +115,15 @@ pub fn detect(table: &[Vec<String>]) -> Result<Guess> {
     );
     let summary = best(
         &header,
-        &["摘要", "交易摘要", "交易类型", "用途", "备注", "商品说明", "商品"],
+        &[
+            "摘要",
+            "交易摘要",
+            "交易类型",
+            "用途",
+            "备注",
+            "商品说明",
+            "商品",
+        ],
     );
     let balance = best(&header, &["账户余额", "本次余额", "余额"]);
     let source = source_of(table, hi);
@@ -143,7 +168,11 @@ pub fn apply(table: &[Vec<String>], map: &Map, file: usize) -> Result<Vec<Row>> 
         if fields.iter().all(String::is_empty) {
             continue;
         }
-        let cell = |i: Option<usize>| i.and_then(|j| fields.get(j)).map(String::as_str).unwrap_or("");
+        let cell = |i: Option<usize>| {
+            i.and_then(|j| fields.get(j))
+                .map(String::as_str)
+                .unwrap_or("")
+        };
         let date = cell(Some(map.date));
         if date.is_empty() || date.chars().all(|c| !c.is_ascii_digit()) {
             continue;
@@ -166,7 +195,7 @@ pub fn apply(table: &[Vec<String>], map: &Map, file: usize) -> Result<Vec<Row>> 
             line: idx + 1,
             ..Row::default()
         };
-        let balance = ledger::parse_cents(cell(map.balance)).ok();
+        let balance = parse_cents(cell(map.balance)).ok();
         row.finish_bank(card.clone(), holder.clone(), balance);
         rows.push(row);
     }
@@ -209,7 +238,12 @@ fn best(header: &[String], keys: &[&str]) -> Option<usize> {
 }
 
 fn source_of(table: &[Vec<String>], header: usize) -> String {
-    let text = table[..header].iter().flatten().cloned().collect::<Vec<_>>().join(" ");
+    let text = table[..header]
+        .iter()
+        .flatten()
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ");
     BANKS
         .iter()
         .find(|b| text.contains(*b))
@@ -247,7 +281,12 @@ fn stamp(date: &str, time: &str) -> Result<String> {
     } else {
         format!("{date} {clock}")
     };
-    for fmt in ["%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M"] {
+    for fmt in [
+        "%Y-%m-%d %H:%M:%S",
+        "%Y/%m/%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%Y/%m/%d %H:%M",
+    ] {
         if let Ok(t) = NaiveDateTime::parse_from_str(&joined, fmt) {
             return Ok(t.format("%Y-%m-%d %H:%M:%S").to_string());
         }
@@ -273,13 +312,13 @@ fn stamp(date: &str, time: &str) -> Result<String> {
 
 fn money<'a>(map: &Map, cell: &dyn Fn(Option<usize>) -> &'a str) -> Result<(String, i64)> {
     if let (Some(income), Some(expense)) = (map.income, map.expense) {
-        let inc = ledger::parse_cents(cell(Some(income)))?;
-        let out = ledger::parse_cents(cell(Some(expense)))?;
+        let inc = parse_cents(cell(Some(income)))?;
+        let out = parse_cents(cell(Some(expense)))?;
         ensure!(inc == 0 || out == 0, "同一笔同时有收入和支出");
         let raw = if inc != 0 { "收入" } else { "支出" };
         return Ok((raw.into(), inc + out));
     }
-    let signed = ledger::parse_cents(cell(map.amount))?;
+    let signed = parse_cents(cell(map.amount))?;
     let dir = cell(map.direction);
     let raw = if dir.contains('收') || dir.contains('贷') || dir.contains('入') {
         "收入"
@@ -341,7 +380,9 @@ fn push_opt(out: &mut String, key: &str, value: Option<usize>) {
 
 fn read_map(block: &str) -> Option<Map> {
     let get = |key: &str| {
-        block.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=').map(str::to_owned))
+        block
+            .lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix('=').map(str::to_owned))
     };
     let num = |key: &str| get(key)?.parse().ok();
     Some(Map {
@@ -367,7 +408,11 @@ mod tests {
     fn guesses_a_signed_bank_sheet() {
         let table = vec![
             vec!["某某银行交易明细".into()],
-            vec!["招商银行".into(), "卡号:6225880012345678".into(), "客户名称:张三".into()],
+            vec![
+                "招商银行".into(),
+                "卡号:6225880012345678".into(),
+                "客户名称:张三".into(),
+            ],
             vec![
                 "交易日期".into(),
                 "交易金额".into(),

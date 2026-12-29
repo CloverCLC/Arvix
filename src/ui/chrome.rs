@@ -24,7 +24,7 @@ use std::sync::{Arc, OnceLock};
 use super::widgets::{clip, link, tip};
 use super::{Act, Arvix, PAGES, Page, Tx};
 
-const ICO: &[u8] = include_bytes!("../../icon.ico");
+const ICO: &[u8] = include_bytes!("../../assets/icon.ico");
 
 /// `icon.ico` cut down to its entry closest to `want` pixels, so the image
 /// decoder does not pick the largest one and scale it down.
@@ -111,7 +111,11 @@ fn month_in_year(months: &[String], year: i32, from: &str) -> Option<String> {
         return Some(same);
     }
     let prefix = year.to_string();
-    months.iter().rev().find(|m| m.starts_with(&prefix)).cloned()
+    months
+        .iter()
+        .rev()
+        .find(|m| m.starts_with(&prefix))
+        .cloned()
 }
 
 /// The height of the page tabs, and of the search box and the page bar's
@@ -126,7 +130,10 @@ fn icon(path: &'static str) -> Icon {
 
 /// A button caption at the tabs' text size; `Button::label` is fixed smaller.
 fn bar_text(text: impl Into<SharedString>) -> Div {
-    div().text_size(px(14.)).whitespace_nowrap().child(text.into())
+    div()
+        .text_size(px(14.))
+        .whitespace_nowrap()
+        .child(text.into())
 }
 
 impl Arvix {
@@ -154,11 +161,19 @@ impl Arvix {
                 .active(move |s| s.bg(p.hover))
         };
         let pin = caption("pin")
-            .tooltip(tip(if self.pinned { "取消置顶" } else { "置顶显示" }))
+            .tooltip(tip(if self.pinned {
+                "取消置顶"
+            } else {
+                "置顶显示"
+            }))
             .on_click(tx.click(Act::Pin))
             .child(
-                icon(if self.pinned { "icons/pin-off.svg" } else { "icons/pin.svg" })
-                    .when(self.pinned, |i| i.text_color(p.accent)),
+                icon(if self.pinned {
+                    "icons/pin-off.svg"
+                } else {
+                    "icons/pin.svg"
+                })
+                .when(self.pinned, |i| i.text_color(p.accent)),
             );
         let buttons = div()
             .flex()
@@ -321,9 +336,17 @@ impl Arvix {
                             .child(d.clone()),
                     )
                     .child(
-                        link("whole-month", &p, if self.yearly { "返回全年" } else { "返回整月" })
-                            .mr(px(6.))
-                            .on_click(tx.click(Act::Month(self.month.clone()))),
+                        link(
+                            "whole-month",
+                            &p,
+                            if self.yearly {
+                                "返回全年"
+                            } else {
+                                "返回整月"
+                            },
+                        )
+                        .mr(px(6.))
+                        .on_click(tx.click(Act::Month(self.month.clone()))),
                     );
             }
             if self.page != Page::Pending {
@@ -407,17 +430,18 @@ impl Arvix {
                 self.months.get(idx + 1).cloned(),
             )
         };
-        let step = |id: &'static str, path: &'static str, target: Option<String>, hint: &'static str| {
-            div().occlude().child(
-                Button::new(id)
-                    .outline()
-                    .icon(icon(path))
-                    .size(px(BAR_H))
-                    .tooltip(hint)
-                    .disabled(target.is_none())
-                    .when_some(target, |b, m| b.on_click(tx.click(Act::Month(m)))),
-            )
-        };
+        let step =
+            |id: &'static str, path: &'static str, target: Option<String>, hint: &'static str| {
+                div().occlude().child(
+                    Button::new(id)
+                        .outline()
+                        .icon(icon(path))
+                        .size(px(BAR_H))
+                        .tooltip(hint)
+                        .disabled(target.is_none())
+                        .when_some(target, |b, m| b.on_click(tx.click(Act::Month(m)))),
+                )
+            };
         let months: Rc<Vec<String>> = Rc::new(self.months.clone());
         let current = self.month.clone();
         let year = self.picker_year.clone();
@@ -441,18 +465,31 @@ impl Arvix {
                     .dropdown_caret(true),
             )
             .content(move |_, _, cx| {
-                let first = months.first().map_or(this_year, |m| m[..4].parse().unwrap_or(this_year));
-                let last = months.last().map_or(this_year, |m| m[..4].parse().unwrap_or(this_year));
+                let first = months
+                    .first()
+                    .map_or(this_year, |m| m[..4].parse().unwrap_or(this_year));
+                let last = months
+                    .last()
+                    .map_or(this_year, |m| m[..4].parse().unwrap_or(this_year));
                 if yearly {
                     let cells = (first..=last).map(|y| {
                         let target = month_in_year(&months, y, &current);
                         let tx = pick_tx.clone();
-                        let b = Button::new(("pick-year", y as usize)).child(bar_text(format!("{y}年"))).w_full();
-                        let b = if y == this_year { b.primary() } else { b.ghost() };
-                        div().w(px(76.)).child(b.disabled(target.is_none()).when_some(
-                            target,
-                            |b, m| b.on_click(move |_, window, cx| tx.send(Act::Month(m.clone()), window, cx)),
-                        ))
+                        let b = Button::new(("pick-year", y as usize))
+                            .child(bar_text(format!("{y}年")))
+                            .w_full();
+                        let b = if y == this_year {
+                            b.primary()
+                        } else {
+                            b.ghost()
+                        };
+                        div()
+                            .w(px(76.))
+                            .child(b.disabled(target.is_none()).when_some(target, |b, m| {
+                                b.on_click(move |_, window, cx| {
+                                    tx.send(Act::Month(m.clone()), window, cx)
+                                })
+                            }))
                     });
                     return div()
                         .w(px(244.))
@@ -477,12 +514,19 @@ impl Arvix {
                     let key = format!("{y}-{m:02}");
                     let has = months.contains(&key);
                     let tx = pick_tx.clone();
-                    let b = Button::new(("pick-month", m as usize)).child(bar_text(format!("{m}月"))).w_full();
-                    let b = if key == current { b.primary() } else { b.ghost() };
-                    div().w(px(76.)).child(
-                        b.disabled(!has)
-                            .on_click(move |_, window, cx| tx.send(Act::Month(key.clone()), window, cx)),
-                    )
+                    let b = Button::new(("pick-month", m as usize))
+                        .child(bar_text(format!("{m}月")))
+                        .w_full();
+                    let b = if key == current {
+                        b.primary()
+                    } else {
+                        b.ghost()
+                    };
+                    div()
+                        .w(px(76.))
+                        .child(b.disabled(!has).on_click(move |_, window, cx| {
+                            tx.send(Act::Month(key.clone()), window, cx)
+                        }))
                 });
                 div()
                     .w(px(244.))
@@ -493,7 +537,12 @@ impl Arvix {
                         div()
                             .flex()
                             .items_center()
-                            .child(shift("prev-year", "icons/chevron-left.svg", y - 1, y > first))
+                            .child(shift(
+                                "prev-year",
+                                "icons/chevron-left.svg",
+                                y - 1,
+                                y > first,
+                            ))
                             .child(
                                 div()
                                     .flex_1()
@@ -503,7 +552,12 @@ impl Arvix {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(format!("{y}年")),
                             )
-                            .child(shift("next-year", "icons/chevron-right.svg", y + 1, y < last)),
+                            .child(shift(
+                                "next-year",
+                                "icons/chevron-right.svg",
+                                y + 1,
+                                y < last,
+                            )),
                     )
                     .child(div().flex().flex_wrap().gap(px(8.)).children(cells))
             });
@@ -527,11 +581,17 @@ impl Arvix {
     }
 
     fn source_picker(&self, tx: &Tx) -> impl IntoElement {
-        let mut sources: Vec<String> = [ledger::WX, ledger::ALI, ledger::BANK, ledger::CCB, ledger::THS]
-            .into_iter()
-            .filter(|s| self.report.rows.iter().any(|r| r.src == *s))
-            .map(str::to_owned)
-            .collect();
+        let mut sources: Vec<String> = [
+            ledger::WX,
+            ledger::ALI,
+            ledger::BANK,
+            ledger::CCB,
+            ledger::THS,
+        ]
+        .into_iter()
+        .filter(|s| self.report.rows.iter().any(|r| r.src == *s))
+        .map(str::to_owned)
+        .collect();
         for row in &self.report.rows {
             if !sources.iter().any(|s| s == &row.src) {
                 sources.push(row.src.clone());
@@ -542,7 +602,9 @@ impl Arvix {
         div().occlude().child(
             Button::new("source")
                 .outline()
-                .child(bar_text(current.clone().unwrap_or_else(|| "所有来源".into())))
+                .child(bar_text(
+                    current.clone().unwrap_or_else(|| "所有来源".into()),
+                ))
                 .h(px(BAR_H))
                 .dropdown_caret(true)
                 .dropdown_menu(move |mut menu, _, _| {

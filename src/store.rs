@@ -1,3 +1,5 @@
+//! Local copies of imported statements, remembered layouts and settings.
+
 use anyhow::{Context, Result, ensure};
 use std::{
     env, fs,
@@ -130,7 +132,9 @@ impl Store {
         }
         if let Some(root) = default_root() {
             if !root.exists()
-                && let Some(legacy) = legacy_roots().into_iter().find(|p| p.join("imports").is_dir())
+                && let Some(legacy) = legacy_roots()
+                    .into_iter()
+                    .find(|p| p.join("imports").is_dir())
             {
                 let _ = copy_atomic(&legacy, &root);
             }
@@ -138,7 +142,10 @@ impl Store {
                 return Ok(store);
             }
         }
-        let root = legacy_roots().into_iter().next().context("找不到可写的数据目录")?;
+        let root = legacy_roots()
+            .into_iter()
+            .next()
+            .context("找不到可写的数据目录")?;
         Self::at(root, Origin::AppData)
     }
 
@@ -151,7 +158,10 @@ impl Store {
     /// Moves the saved data to `to` and remembers it for the next start.
     /// Statements already in `to` are kept; the old copies are removed.
     pub fn relocate(&mut self, to: &Path) -> Result<()> {
-        ensure!(self.origin != Origin::Env, "数据目录由 ARVIX_HOME 环境变量指定，无法在这里修改");
+        ensure!(
+            self.origin != Origin::Env,
+            "数据目录由 ARVIX_HOME 环境变量指定，无法在这里修改"
+        );
         let to = std::path::absolute(to)?;
         if to == self.root {
             return Ok(());
@@ -191,15 +201,15 @@ impl Store {
         self.root.join("imports")
     }
 
-    pub fn maps(&self) -> Vec<crate::guess::Map> {
-        crate::guess::load_maps(&self.root.join("formats.txt"))
+    pub fn maps(&self) -> Vec<crate::ledger::Map> {
+        crate::ledger::guess::load_maps(&self.root.join("formats.txt"))
     }
 
-    pub fn remember(&self, map: crate::guess::Map) -> Result<()> {
+    pub fn remember(&self, map: crate::ledger::Map) -> Result<()> {
         let mut maps = self.maps();
         maps.retain(|m| m.header != map.header);
         maps.push(map);
-        crate::guess::save_maps(&self.root.join("formats.txt"), &maps)
+        crate::ledger::guess::save_maps(&self.root.join("formats.txt"), &maps)
     }
 
     pub fn files(&self) -> Vec<PathBuf> {

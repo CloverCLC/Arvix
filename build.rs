@@ -1,4 +1,4 @@
-//! Embeds `icon.ico` as the program's icon resource, so Explorer, the taskbar
+//! Embeds `assets/icon.ico` as the program's icon resource, so Explorer, the taskbar
 //! and the window show it. The compiled resource is written directly; MSVC's
 //! linker accepts `.res` files as input. gpui embeds the application manifest.
 use std::{env, fs, path::PathBuf};
@@ -21,13 +21,13 @@ fn resource(out: &mut Vec<u8>, kind: u16, id: u16, flags: u16, language: u16, da
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed=icon.ico");
+    println!("cargo:rerun-if-changed=assets/icon.ico");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
         || env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc")
     {
         return;
     }
-    let ico = fs::read("icon.ico").expect("icon.ico next to Cargo.toml");
+    let ico = fs::read("assets/icon.ico").expect("assets/icon.ico next to Cargo.toml");
     let count = u16::from_le_bytes([ico[4], ico[5]]);
     let mut res = Vec::new();
     resource(&mut res, 0, 0, 0, 0, &[]);
