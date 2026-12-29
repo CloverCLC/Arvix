@@ -1,6 +1,6 @@
 [package]
 name = "arvix"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 
 [dependencies]
@@ -15,6 +15,7 @@ gpui-kit-assets = { version = "=1.2.0", default-features = false, features = ["g
 raw-window-handle = "0.6"
 rfd = "0.15"
 serde_json = "1"
+sha2 = "0.10"
 ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [target.'cfg(windows)'.dependencies]

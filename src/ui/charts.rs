@@ -270,23 +270,101 @@ impl Arvix {
 
     /// The month's days as a calendar, or the year's as a GitHub-style grid of
     /// weeks. `width` is the card's width.
+    fn overview(&self) -> bool {
+        self.heat == "总览"
+    }
+
+    /// Pie and merchants stay on expenses or income. Overview only colors the calendar.
+    fn analysis_heat(&self) -> &'static str {
+        if self.heat == "收入" {
+            "收入"
+        } else {
+            "支出"
+        }
+    }
+
+    fn heat_amount(&self, s: &Sum) -> i64 {
+        if self.overview() {
+            s.net()
+        } else {
+            s.get(self.heat)
+        }
+    }
+
+    fn heat_colors(&self, val: i64) -> [Hsla; 6] {
+        let income = if self.overview() {
+            val > 0
+        } else {
+            self.heat == "收入"
+        };
+        self.pal.heat[usize::from(income)]
+    }
+
     pub(super) fn calendar(&self, v: &View, width: f32, tx: &Tx) -> impl IntoElement {
         let p = self.pal;
-        let income = self.heat == "收入";
-        let palette = p.heat[usize::from(income)];
+        let overview = self.overview();
         let mut vals: Vec<i64> = v
             .days
             .iter()
-            .map(|(_, s)| s.get(self.heat))
+            .map(|(_, s)| {
+                let val = self.heat_amount(s);
+                if overview { val.abs() } else { val }
+            })
             .filter(|x| *x > 0)
             .collect();
         vals.sort_unstable();
         let body = if self.yearly {
-            self.year_grid(v, &vals, width, &palette, tx)
+            self.year_grid(v, &vals, width, tx)
         } else {
-            self.month_grid(v, &vals, &palette, tx)
+            self.month_grid(v, &vals, tx)
         };
         let heat_tx = tx.clone();
+        let heat_index = match self.heat {
+            "收入" => 1,
+            "总览" => 2,
+            _ => 0,
+        };
+        let mut legend = div().flex().items_center().gap(px(4.)).child(
+            muted(
+                &p,
+                if self.yearly {
+                    crate::lang::tr(
+                        "点击日期查看当天收支，再点一次返回全年",
+                        "點擊日期查看當天收支，再點一次返回全年",
+                        "Click a day to see that day. Click again to return to the year.",
+                    )
+                } else {
+                    crate::lang::tr(
+                        "点击日期查看当天收支，再点一次返回整月",
+                        "點擊日期查看當天收支，再點一次返回整月",
+                        "Click a day to see that day. Click again to return to the month.",
+                    )
+                },
+                12.5,
+            )
+            .flex_1(),
+        );
+        if overview {
+            legend = legend
+                .child(muted(&p, crate::lang::tr("负", "負", "Negative"), 12.))
+                .children(p.heat[0][1..].iter().map(|c| swatch(*c)))
+                .child(muted(&p, crate::lang::tr("正", "正", "Positive"), 12.))
+                .children(p.heat[1][1..].iter().map(|c| swatch(*c)));
+        } else {
+            let palette = self.heat_colors(1);
+            legend = legend
+                .child(muted(
+                    &p,
+                    if crate::lang::is_en() {
+                        format!("Low {}", crate::lang::kind_label(self.heat).to_lowercase())
+                    } else {
+                        format!("{}少", crate::lang::kind_label(self.heat))
+                    },
+                    12.,
+                ))
+                .children(palette[1..].iter().map(|c| swatch(*c)))
+                .child(muted(&p, crate::lang::tr("多", "多", "High"), 12.));
+        }
         super::widgets::card(&p)
             .child(
                 div()
@@ -305,51 +383,16 @@ impl Arvix {
                         &[
                             crate::lang::kind_label("支出"),
                             crate::lang::kind_label("收入"),
+                            crate::lang::tr("总览", "總覽", "Overview"),
                         ],
-                        usize::from(income),
+                        heat_index,
                         move |i, window, cx| {
-                            heat_tx.send(Act::Heat(["支出", "收入"][i]), window, cx)
+                            heat_tx.send(Act::Heat(["支出", "收入", "总览"][i]), window, cx)
                         },
                     )),
             )
             .child(body)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(
-                        muted(
-                            &p,
-                            if self.yearly {
-                                crate::lang::tr(
-                                    "点击日期查看当天收支，再点一次返回全年",
-                                    "點擊日期查看當天收支，再點一次返回全年",
-                                    "Click a day to see that day. Click again to return to the year.",
-                                )
-                            } else {
-                                crate::lang::tr(
-                                    "点击日期查看当天收支，再点一次返回整月",
-                                    "點擊日期查看當天收支，再點一次返回整月",
-                                    "Click a day to see that day. Click again to return to the month.",
-                                )
-                            },
-                            12.5,
-                        )
-                        .flex_1(),
-                    )
-                    .child(muted(
-                        &p,
-                        if crate::lang::is_en() {
-                            format!("Low {}", crate::lang::kind_label(self.heat).to_lowercase())
-                        } else {
-                            format!("{}少", crate::lang::kind_label(self.heat))
-                        },
-                        12.,
-                    ))
-                    .children(palette[1..].iter().map(|c| swatch(*c)))
-                    .child(muted(&p, crate::lang::tr("多", "多", "High"), 12.)),
-            )
+            .child(legend)
     }
 
     fn day_level(vals: &[i64], val: i64) -> usize {
@@ -360,7 +403,7 @@ impl Arvix {
         }
     }
 
-    fn month_grid(&self, v: &View, vals: &[i64], palette: &[Hsla; 6], tx: &Tx) -> Div {
+    fn month_grid(&self, v: &View, vals: &[i64], tx: &Tx) -> Div {
         let p = self.pal;
         let first = NaiveDate::parse_from_str(&v.days[0].0, "%Y-%m-%d").unwrap();
         let offset = first.weekday().num_days_from_monday() as usize;
@@ -375,8 +418,10 @@ impl Arvix {
                     Some(i) => {
                         let (key, s) = &v.days[i];
                         let disabled = *key < self.start || *key > self.end;
-                        let val = s.get(self.heat);
-                        let level = Self::day_level(vals, val);
+                        let val = self.heat_amount(s);
+                        let level =
+                            Self::day_level(vals, if self.overview() { val.abs() } else { val });
+                        let palette = self.heat_colors(val);
                         let color = if disabled {
                             p.muted.opacity(0.55)
                         } else if level >= 4 {
@@ -405,7 +450,7 @@ impl Arvix {
                                     .text_size(px(13.))
                                     .child(key[8..].trim_start_matches('0').to_owned()),
                             )
-                            .when(val > 0, |d| {
+                            .when(if self.overview() { val != 0 } else { val > 0 }, |d| {
                                 d.child(
                                     div()
                                         .absolute()
@@ -413,7 +458,9 @@ impl Arvix {
                                         .right(px(6.))
                                         .text_size(px(14.))
                                         .whitespace_nowrap()
-                                        .child(if self.heat == "支出" {
+                                        .child(if self.overview() {
+                                            short(val)
+                                        } else if self.heat == "支出" {
                                             expense_short(val)
                                         } else {
                                             short(val)
@@ -461,7 +508,7 @@ impl Arvix {
     }
 
     /// `v.days` as a year of week columns, sized to fit `width`.
-    fn year_grid(&self, v: &View, vals: &[i64], width: f32, palette: &[Hsla; 6], tx: &Tx) -> Div {
+    fn year_grid(&self, v: &View, vals: &[i64], width: f32, tx: &Tx) -> Div {
         let p = self.pal;
         let jan1 = NaiveDate::parse_from_str(&v.days[0].0, "%Y-%m-%d").unwrap();
         let year = jan1.year();
@@ -485,7 +532,9 @@ impl Arvix {
                 };
                 let (key, s) = &v.days[i];
                 let disabled = *key < self.start || *key > self.end;
-                let level = Self::day_level(vals, s.get(self.heat));
+                let val = self.heat_amount(s);
+                let level = Self::day_level(vals, if self.overview() { val.abs() } else { val });
+                let palette = self.heat_colors(val);
                 let selected = self.day.as_deref() == Some(key.as_str());
                 column = column.child(
                     div()
@@ -771,13 +820,13 @@ impl Arvix {
         let mut totals: HashMap<String, i64> = HashMap::new();
         for &i in &v.view {
             let r = &rows[i];
-            if self.heat == "支出" {
+            if self.analysis_heat() == "支出" {
                 if r.kind == "支出" && r.counted() {
                     *totals.entry(group(r, self.by_source)).or_default() += r.amount;
                 } else if r.kind == "退款" && r.counted() && r.cat != "退款退回" {
                     *totals.entry(group(r, self.by_source)).or_default() -= r.amount;
                 }
-            } else if r.kind == self.heat && r.counted() {
+            } else if r.kind == self.analysis_heat() && r.counted() {
                 *totals.entry(group(r, self.by_source)).or_default() += r.amount;
             }
         }
@@ -803,11 +852,14 @@ impl Arvix {
             .child(title(
                 &p,
                 if crate::lang::is_en() {
-                    format!("{} breakdown", crate::lang::kind_label(self.heat))
+                    format!(
+                        "{} breakdown",
+                        crate::lang::kind_label(self.analysis_heat())
+                    )
                 } else {
                     format!(
                         "{}{}",
-                        crate::lang::kind_label(self.heat),
+                        crate::lang::kind_label(self.analysis_heat()),
                         crate::lang::tr("构成", "構成", " breakdown")
                     )
                 },
@@ -830,7 +882,7 @@ impl Arvix {
                     if crate::lang::is_en() {
                         format!(
                             "No counted {} for {}",
-                            crate::lang::kind_label(self.heat).to_lowercase(),
+                            crate::lang::kind_label(self.analysis_heat()).to_lowercase(),
                             self.scope_word().to_lowercase()
                         )
                     } else {
@@ -838,7 +890,7 @@ impl Arvix {
                             "{}{}{}",
                             self.scope_word(),
                             crate::lang::tr("无已计", "無已計", ""),
-                            crate::lang::kind_label(self.heat)
+                            crate::lang::kind_label(self.analysis_heat())
                         )
                     },
                     13.,
@@ -850,7 +902,7 @@ impl Arvix {
             .map(|(name, _, names)| Pick {
                 name: name.clone(),
                 names: names.clone(),
-                kind: self.heat,
+                kind: self.analysis_heat(),
                 by_source: self.by_source,
                 by_party: false,
             })
@@ -865,23 +917,23 @@ impl Arvix {
                     crate::lang::group_label(&arr[i].0, self.by_source),
                     pct(arr[i].1)
                 ),
-                kind_money(self.heat, arr[i].1),
+                kind_money(self.analysis_heat(), arr[i].1),
             ),
             None => (
                 if crate::lang::is_en() {
                     format!(
                         "{} {} (CNY)",
                         self.scope_word(),
-                        crate::lang::kind_label(self.heat)
+                        crate::lang::kind_label(self.analysis_heat())
                     )
                 } else {
                     format!(
                         "{}{}（元）",
                         self.scope_word(),
-                        crate::lang::kind_label(self.heat)
+                        crate::lang::kind_label(self.analysis_heat())
                     )
                 },
-                kind_money(self.heat, total),
+                kind_money(self.analysis_heat(), total),
             ),
         };
         let bounds = self.pie_bounds.clone();
@@ -976,7 +1028,7 @@ impl Arvix {
                             .flex_shrink_0()
                             .text_size(px(13.5))
                             .text_color(color)
-                            .child(kind_money(self.heat, *n)),
+                            .child(kind_money(self.analysis_heat(), *n)),
                     )
                     .child(
                         div()
@@ -1012,7 +1064,7 @@ impl Arvix {
                 .entry(name)
                 .or_insert((0, 0, r.time.clone(), r.src.clone()));
             slot.0 += 1;
-            match (self.heat, r.kind) {
+            match (self.analysis_heat(), r.kind) {
                 ("收入", "收入") => slot.1 += r.amount,
                 ("支出", "支出") => slot.1 += r.amount,
                 ("支出", "退款") => slot.1 -= r.amount,
@@ -1036,7 +1088,7 @@ impl Arvix {
                 let pick = Pick {
                     name: name.clone(),
                     names: vec![name.clone()],
-                    kind: self.heat,
+                    kind: self.analysis_heat(),
                     by_source: false,
                     by_party: true,
                 };
@@ -1091,12 +1143,12 @@ impl Arvix {
                         div()
                             .flex_shrink_0()
                             .text_size(px(14.5))
-                            .text_color(if self.heat == "收入" {
+                            .text_color(if self.analysis_heat() == "收入" {
                                 p.income
                             } else {
                                 p.expense
                             })
-                            .child(money(if self.heat == "支出" {
+                            .child(money(if self.analysis_heat() == "支出" {
                                 -*amount
                             } else {
                                 *amount

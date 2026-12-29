@@ -13,6 +13,8 @@ use crate::ledger;
 const DATA_DIR: &str = "ArvixData";
 /// Beside the executable; `data=<folder>` names a data folder chosen in settings.
 const CONFIG: &str = "Arvix.ini";
+/// Written by the installer beside `arvix.exe`. Portable copies do not have it.
+const INSTALL_MARK: &str = "Arvix.install";
 
 /// Imported statements live in `<root>\imports\<content hash>\<original name>`.
 pub struct Store {
@@ -74,13 +76,41 @@ fn exe_dir() -> Option<PathBuf> {
     Some(env::current_exe().ok()?.parent()?.to_path_buf())
 }
 
-/// The data folder beside the executable.
+/// True when this copy was installed by Setup.
+pub fn installed() -> bool {
+    exe_dir()
+        .map(|dir| dir.join(INSTALL_MARK).is_file())
+        .unwrap_or(false)
+}
+
+/// Uninstaller written beside an installed copy.
+pub fn uninstaller() -> Option<PathBuf> {
+    if !installed() {
+        return None;
+    }
+    let path = exe_dir()?.join("uninstall.exe");
+    path.is_file().then_some(path)
+}
+
+fn appdata_root() -> Option<PathBuf> {
+    env::var_os("APPDATA").map(|base| PathBuf::from(base).join("Arvix"))
+}
+
+/// Portable copies keep data beside the executable. Installed copies use AppData.
 pub fn default_root() -> Option<PathBuf> {
-    Some(exe_dir()?.join(DATA_DIR))
+    if installed() {
+        appdata_root()
+    } else {
+        Some(exe_dir()?.join(DATA_DIR))
+    }
 }
 
 fn config_path() -> Option<PathBuf> {
-    Some(exe_dir()?.join(CONFIG))
+    if installed() {
+        appdata_root().map(|dir| dir.join(CONFIG))
+    } else {
+        Some(exe_dir()?.join(CONFIG))
+    }
 }
 
 fn read_config() -> String {
@@ -112,7 +142,7 @@ pub struct Prefs {
     pub pinned: bool,
     pub font: u8,
     pub yearly: bool,
-    /// Heatmap metric: `支出` or `收入`.
+    /// Heatmap metric: `支出`, `收入`, or `总览`.
     pub heat: String,
     pub updates: bool,
     /// When true, analysis totals leave out transfers and red packets.
@@ -149,6 +179,9 @@ impl Prefs {
             }
             return Ok(());
         }
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).with_context(|| format!("无法创建 {}", dir.display()))?;
+        }
         fs::write(&path, body).with_context(|| format!("无法保存设置到 {}", path.display()))
     }
 }
@@ -182,6 +215,8 @@ fn parse_prefs(text: &str) -> Prefs {
     if let Some(heat) = config_field(text, "heat") {
         prefs.heat = if heat == "收入" || heat.eq_ignore_ascii_case("income") {
             "收入".into()
+        } else if heat == "总览" || heat.eq_ignore_ascii_case("overview") {
+            "总览".into()
         } else {
             "支出".into()
         };
@@ -217,6 +252,8 @@ fn format_prefs(prefs: &Prefs) -> String {
     }
     if prefs.heat == "收入" {
         body.push_str("heat=收入\n");
+    } else if prefs.heat == "总览" {
+        body.push_str("heat=总览\n");
     }
     if !prefs.updates {
         body.push_str("updates=0\n");
@@ -300,7 +337,12 @@ impl Store {
             {
                 let _ = copy_atomic(&legacy, &root);
             }
-            if let Ok(store) = Self::at(root, Origin::Default) {
+            let origin = if installed() {
+                Origin::AppData
+            } else {
+                Origin::Default
+            };
+            if let Ok(store) = Self::at(root, origin) {
                 return Ok(store);
             }
         }

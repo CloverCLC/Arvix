@@ -61,16 +61,11 @@ jobs:
           echo "VERSION=$version" >> $env:GITHUB_ENV
       - name: Build
         run: cargo build --locked --release
+      - name: Install NSIS
+        run: choco install nsis -y
       - name: Package
         shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $name = "Arvix-v$env:VERSION-windows-x64"
-          New-Item -ItemType Directory -Path dist/$name | Out-Null
-          Copy-Item target/release/arvix.exe, LICENSE, README.md, README.zh-TW.md, README.en.md, CHANGELOG.md dist/$name
-          Compress-Archive -Path dist/$name -DestinationPath dist/$name.zip
-          $hash = (Get-FileHash dist/$name.zip -Algorithm SHA256).Hash.ToLower()
-          "$hash  $name.zip" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+        run: .\scripts\package.ps1 -Version $env:VERSION -OutDir dist
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows-x64

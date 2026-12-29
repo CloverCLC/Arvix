@@ -362,12 +362,22 @@ impl Arvix {
 
     fn update_text(&self) -> String {
         match &self.update {
-            UpdateState::Idle => crate::lang::tr(
-                "还没有检查。便携版发现新版本后，打开下载页替换程序即可。",
-                "還沒有檢查。便攜版發現新版本後，開啟下載頁替換程式即可。",
-                "Not checked yet. This portable copy opens the download page when a newer version is found.",
-            )
-            .into(),
+            UpdateState::Idle => {
+                if crate::store::installed() {
+                    crate::lang::tr(
+                        "还没有检查。安装版发现新版本后，会在应用内下载安装包。",
+                        "還沒有檢查。安裝版發現新版本後，會在應用內下載安裝包。",
+                        "Not checked yet. An installed copy downloads the Setup package in the app.",
+                    )
+                } else {
+                    crate::lang::tr(
+                        "还没有检查。便携版发现新版本后，打开下载页替换程序即可。",
+                        "還沒有檢查。便攜版發現新版本後，開啟下載頁替換程式即可。",
+                        "Not checked yet. This portable copy opens the download page when a newer version is found.",
+                    )
+                }
+                .into()
+            }
             UpdateState::Checking => {
                 crate::lang::tr("正在检查更新…", "正在檢查更新…", "Checking for updates…").into()
             }
@@ -386,6 +396,22 @@ impl Arvix {
                     "Version {} is available. This copy is {}",
                 ),
                 &[&remote.version, crate::update::current()],
+            ),
+            UpdateState::Downloading(remote) => crate::lang::fill(
+                crate::lang::tr(
+                    "正在下载 v{} 的安装包…",
+                    "正在下載 v{} 的安裝包…",
+                    "Downloading Setup for {}…",
+                ),
+                &[&remote.version],
+            ),
+            UpdateState::Ready { remote, .. } => crate::lang::fill(
+                crate::lang::tr(
+                    "v{} 已准备好，重启后安装。",
+                    "v{} 已準備好，重新啟動後安裝。",
+                    "{} is ready. Restart to install.",
+                ),
+                &[&remote.version],
             ),
             UpdateState::Failed(err) => crate::lang::fill(
                 crate::lang::tr("检查更新失败：{}", "檢查更新失敗：{}", "Could not check for updates: {}"),
@@ -549,7 +575,8 @@ impl Arvix {
                 q,
                 &[
                     "显示", "顯示", "display", "默认", "預設", "default", "按月", "按年", "month",
-                    "year", "热力", "熱力", "heatmap", "支出", "收入", "转账", "红包",
+                    "year", "热力", "熱力", "heatmap", "支出", "收入", "总览", "總覽", "转账",
+                    "红包",
                 ],
             )
         {
@@ -562,7 +589,13 @@ impl Arvix {
             let heat = [
                 crate::lang::kind_label("支出"),
                 crate::lang::kind_label("收入"),
+                crate::lang::tr("总览", "總覽", "Overview"),
             ];
+            let heat_index = match self.heat {
+                "收入" => 1,
+                "总览" => 2,
+                _ => 0,
+            };
             let mut display = card(&p);
             if hit(
                 q,
@@ -589,7 +622,8 @@ impl Arvix {
             if hit(
                 q,
                 &[
-                    "热力", "熱力", "heatmap", "支出", "收入", "expense", "income",
+                    "热力", "熱力", "heatmap", "支出", "收入", "总览", "總覽", "expense", "income",
+                    "overview",
                 ],
             ) || !searching
             {
@@ -597,18 +631,18 @@ impl Arvix {
                     &p,
                     crate::lang::tr("默认热力图", "預設熱力圖", "Default heatmap"),
                     crate::lang::tr(
-                        "打开软件时，日历热力图显示支出或收入。",
-                        "開啟軟體時，日曆熱力圖顯示支出或收入。",
-                        "Whether the calendar heatmap starts on expenses or income.",
+                        "打开软件时，日历热力图显示支出、收入或净额正负。",
+                        "開啟軟體時，日曆熱力圖顯示支出、收入或淨額正負。",
+                        "Whether the calendar heatmap starts on expenses, income, or the daily net.",
                     ),
                     seg(
                         "heat-default",
                         &p,
                         &heat,
-                        usize::from(self.heat == "收入"),
+                        heat_index,
                         move |i, window, cx| {
                             heat_tx.send(
-                                Act::DefaultHeat(if i == 1 { "收入" } else { "支出" }),
+                                Act::DefaultHeat(["支出", "收入", "总览"][i]),
                                 window,
                                 cx,
                             )
@@ -708,15 +742,38 @@ impl Arvix {
                             )
                             .on_click(tx.click(Act::DownloadUpdate)),
                         )
+                    })
+                    .when(matches!(self.update, UpdateState::Ready { .. }), |d| {
+                        d.child(
+                            button(
+                                "install-update",
+                                &p,
+                                crate::lang::tr(
+                                    "重启并更新",
+                                    "重新啟動並更新",
+                                    "Restart and update",
+                                ),
+                                true,
+                            )
+                            .on_click(tx.click(Act::InstallUpdate)),
+                        )
                     }),
             );
             updates = updates.child(muted(
                 &p,
-                crate::lang::tr(
-                    "Arvix 是便携程序。下载后先关闭当前窗口，再用新的 arvix.exe 替换。",
-                    "Arvix 是便攜程式。下載後先關閉目前視窗，再用新的 arvix.exe 替換。",
-                    "Arvix is a portable program. Close this window, then replace arvix.exe with the new copy.",
-                ),
+                if crate::store::installed() {
+                    crate::lang::tr(
+                        "安装版会下载安装包。点“重启并更新”后需要管理员授权，完成后自动打开。",
+                        "安裝版會下載安裝包。點「重新啟動並更新」後需要管理員授權，完成後自動開啟。",
+                        "An installed copy downloads Setup. Restart and update asks for administrator permission, then opens Arvix again.",
+                    )
+                } else {
+                    crate::lang::tr(
+                        "便携版只提示新版本。下载后先关闭当前窗口，再用新的程序替换。",
+                        "便攜版只提示新版本。下載後先關閉目前視窗，再用新的程式替換。",
+                        "A portable copy only announces a new version. Close this window, then replace the program.",
+                    )
+                },
                 12.5,
             ));
             shown = true;
@@ -834,8 +891,19 @@ impl Arvix {
             && hit(
                 q,
                 &[
-                    "关于", "關於", "about", "版本", "version", "github", "许可", "許可",
-                    "license", "arvix",
+                    "关于",
+                    "關於",
+                    "about",
+                    "版本",
+                    "version",
+                    "github",
+                    "许可",
+                    "許可",
+                    "license",
+                    "arvix",
+                    "卸载",
+                    "解除安裝",
+                    "uninstall",
                 ],
             )
         {
@@ -914,7 +982,25 @@ impl Arvix {
                                 )
                                 .on_click(tx.click(Act::OpenLicense)),
                             ),
-                    ),
+                    )
+                    .when(crate::store::installed(), |card| {
+                        card.child(row(
+                            &p,
+                            crate::lang::tr("卸载 Arvix", "解除安裝 Arvix", "Uninstall Arvix"),
+                            crate::lang::tr(
+                                "打开卸载程序。账单和设置默认保留，卸载时可以勾选一并删除。",
+                                "開啟解除安裝程式。帳單和設定預設保留，解除安裝時可以勾選一併刪除。",
+                                "Opens the uninstaller. Statements and settings stay unless you choose to delete them.",
+                            ),
+                            button(
+                                "uninstall",
+                                &p,
+                                crate::lang::tr("卸载", "解除安裝", "Uninstall"),
+                                false,
+                            )
+                            .on_click(tx.click(Act::Uninstall)),
+                        ))
+                    }),
             );
         }
 

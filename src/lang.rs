@@ -404,6 +404,16 @@ const ERRORS: &[(&str, &str, &str)] = &[
         "無法儲存修正到",
         "Cannot save corrections to",
     ),
+    (
+        "找不到卸载程序",
+        "找不到解除安裝程式",
+        "Cannot find the uninstaller",
+    ),
+    (
+        "无法启动卸载程序",
+        "無法啟動解除安裝程式",
+        "Could not start the uninstaller",
+    ),
 ];
 
 pub fn weekday(day: usize) -> &'static str {

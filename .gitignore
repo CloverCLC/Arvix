@@ -7,3 +7,5 @@
 *.xlsx
 /ArvixData/
 /Arvix.ini
+/dist/
+/dist-preview*/

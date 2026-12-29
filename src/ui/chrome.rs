@@ -766,16 +766,26 @@ impl Arvix {
             .child(clip(text))
             .when_some(
                 match &self.update {
-                    super::UpdateState::Available(remote) => Some(remote.version.clone()),
+                    super::UpdateState::Available(remote)
+                    | super::UpdateState::Downloading(remote) => {
+                        Some((remote.version.clone(), false))
+                    }
+                    super::UpdateState::Ready { remote, .. } => {
+                        Some((remote.version.clone(), true))
+                    }
                     _ => None,
                 },
-                |d, version| {
+                |d, (version, ready)| {
                     d.child(
                         link(
                             "status-update",
                             &p,
                             crate::lang::fill(
-                                crate::lang::tr("发现新版本 v{}", "發現新版本 v{}", "Update {}"),
+                                if ready {
+                                    crate::lang::tr("安装 v{}", "安裝 v{}", "Install {}")
+                                } else {
+                                    crate::lang::tr("发现新版本 v{}", "發現新版本 v{}", "Update {}")
+                                },
                                 &[&version],
                             ),
                         )

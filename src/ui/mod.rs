@@ -117,6 +117,11 @@ pub(super) enum UpdateState {
     Checking,
     Current,
     Available(crate::update::Remote),
+    Downloading(crate::update::Remote),
+    Ready {
+        remote: crate::update::Remote,
+        setup: std::path::PathBuf,
+    },
     Failed(String),
 }
 
@@ -185,9 +190,11 @@ enum Act {
     CheckUpdates,
     OpenUpdates,
     DownloadUpdate,
+    InstallUpdate,
     OpenRepo,
     OpenReleases,
     OpenLicense,
+    Uninstall,
     Dismiss,
 }
 
@@ -346,10 +353,10 @@ impl Arvix {
             month: String::new(),
             day: None,
             page: Page::Calendar,
-            heat: if prefs.heat == "收入" {
-                "收入"
-            } else {
-                "支出"
+            heat: match prefs.heat.as_str() {
+                "收入" => "收入",
+                "总览" => "总览",
+                _ => "支出",
             },
             yearly: prefs.yearly,
             month_open: false,
@@ -423,7 +430,10 @@ impl Arvix {
     }
 
     fn check_updates(&mut self, manual: bool, cx: &mut Context<Self>) {
-        if matches!(self.update, UpdateState::Checking) {
+        if matches!(
+            self.update,
+            UpdateState::Checking | UpdateState::Downloading(_)
+        ) {
             return;
         }
         self.update = UpdateState::Checking;
@@ -434,19 +444,48 @@ impl Arvix {
                 .await;
             this.update(cx, |this, cx| {
                 this.update = match result {
-                    Ok(remote) if crate::update::is_newer(&remote.version, crate::update::current()) => {
+                    Ok(remote)
+                        if crate::update::is_newer(&remote.version, crate::update::current()) =>
+                    {
                         if manual {
                             this.notice = Some(Notice {
                                 text: crate::lang::fill(
                                     crate::lang::tr(
-                                        "发现新版本 v{}，可在设置的更新页打开下载",
-                                        "發現新版本 v{}，可在設定的更新頁開啟下載",
-                                        "Version {} is available. Open the download from Settings → Updates.",
+                                        "发现新版本 v{}",
+                                        "發現新版本 v{}",
+                                        "Version {} is available",
                                     ),
                                     &[&remote.version],
                                 ),
                                 error: false,
                             });
+                        }
+                        if crate::store::installed() && remote.setup.is_some() {
+                            let remote_dl = remote.clone();
+                            this.update = UpdateState::Downloading(remote);
+                            cx.notify();
+                            cx.spawn(async move |this, cx| {
+                                let result = cx
+                                    .background_executor()
+                                    .spawn({
+                                        let remote_dl = remote_dl.clone();
+                                        async move { crate::update::download_setup(&remote_dl) }
+                                    })
+                                    .await;
+                                this.update(cx, |this, cx| {
+                                    this.update = match result {
+                                        Ok(setup) => UpdateState::Ready {
+                                            remote: remote_dl,
+                                            setup,
+                                        },
+                                        Err(err) => UpdateState::Failed(err),
+                                    };
+                                    cx.notify();
+                                })
+                                .ok();
+                            })
+                            .detach();
+                            return;
                         }
                         UpdateState::Available(remote)
                     }
@@ -861,12 +900,34 @@ impl Arvix {
             }
             Act::DownloadUpdate => {
                 if let UpdateState::Available(remote) = &self.update {
-                    cx.open_url(&remote.url);
+                    cx.open_url(remote.download_url(crate::store::installed()));
+                }
+            }
+            Act::InstallUpdate => {
+                if let UpdateState::Ready { setup, .. } = &self.update {
+                    match crate::update::launch_setup(setup) {
+                        Ok(()) => cx.quit(),
+                        Err(err) => {
+                            self.notice = Some(Notice {
+                                text: crate::lang::show_error(&err),
+                                error: true,
+                            });
+                        }
+                    }
                 }
             }
             Act::OpenRepo => cx.open_url(crate::update::REPO),
             Act::OpenReleases => cx.open_url(crate::update::RELEASES),
             Act::OpenLicense => cx.open_url("https://github.com/CloverCLC/Arvix/blob/main/LICENSE"),
+            Act::Uninstall => match crate::update::launch_uninstaller() {
+                Ok(()) => cx.quit(),
+                Err(err) => {
+                    self.notice = Some(Notice {
+                        text: crate::lang::show_error(&err),
+                        error: true,
+                    });
+                }
+            },
             Act::Dismiss => self.notice = None,
             Act::GuessCancel => self.pending.clear(),
             Act::GuessCol(field) => self.cycle_guess(field),

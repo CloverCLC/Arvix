@@ -48,7 +48,7 @@ Only CNY statements are supported.
 4. On the cash calendar, click a day to see that day's activity. Click again to return to the month or year.
 5. Check unmatched bank rows on the Unmatched page.
 
-Settings lists sections on the left and can search them. You can change appearance, interface language and text size, remember keeping the window on top, choose whether the calendar starts on the month or the year, choose whether the heatmap starts on expenses or income, move the data folder, and check for updates.
+Settings lists sections on the left and can search them. You can change appearance, interface language and text size, remember keeping the window on top, choose whether the calendar starts on the month or the year, choose whether the heatmap starts on expenses, income, or the daily net, move the data folder, and check for updates.
 
 ## 📊 How totals are counted
 
@@ -65,7 +65,7 @@ CCB exports often hide the channel. Unmatched card spending is still counted fro
 
 Arvix reads and processes statements on this computer. Imported copies, recognized layouts and interface settings stay local. The program does not upload transactions or collect usage statistics. An update check asks GitHub for the latest version and does not send statements.
 
-The default data folder sits beside the program:
+A portable copy keeps its default data beside the program:
 
 ```text
 Arvix.exe
@@ -75,13 +75,15 @@ ArvixData/
   formats.txt    Confirmed sheet layouts
 ```
 
-`Arvix.ini` stores appearance, interface language, text size, keep-on-top, the default period, the default heatmap, whether to check for updates, and any data folder you chose. These settings are not stored in `ArvixData`.
+The installer puts the program in `Program Files\Arvix`. Settings and statements then live in `%APPDATA%\Arvix`. An installed copy can start the uninstaller from Settings, About. Statements and settings stay unless the uninstaller is told to delete them.
+
+`Arvix.ini` stores appearance, interface language, text size, keep-on-top, the default period, the default heatmap, whether to check for updates, and any data folder you chose. These settings are not stored with the statement copies.
 
 The data folder is chosen in this order:
 
 1. The `ARVIX_HOME` environment variable. After it is set, the folder cannot be changed in the app.
 2. `data=` in `Arvix.ini`.
-3. `ArvixData` beside the program.
+3. `ArvixData` beside a portable copy, or `%APPDATA%\Arvix` for an installed copy.
 4. `%APPDATA%\Arvix`, when the program folder is not writable.
 
 Clearing data in the app only deletes the copies Arvix saved. The original exported files stay where they are. Do not commit statements, `ArvixData` or `Arvix.ini` to a public repository.
@@ -136,9 +138,9 @@ git tag v0.4.0
 git push origin v0.4.0
 ```
 
-Replace `v0.4.0` with the version in `Cargo.toml`. The tag must be `v` plus that version. Pushing the tag makes GitHub Actions test, build the Windows program, and publish a Release with the zip and SHA-256 sums.
+Replace `v0.4.0` with the version in `Cargo.toml`. The tag must be `v` plus that version. Pushing the tag makes GitHub Actions test, build the portable `Arvix_<version>_x64.exe` and the Setup package `Arvix_<version>_x64-setup.exe`, and publish SHA-256 sums.
 
-A portable copy can check for updates in Settings. When a newer version is found, open the download page, close Arvix, then replace `arvix.exe`.
+A portable copy opens the download page when a newer version is found. Close Arvix, then replace the program. An installed copy downloads Setup in the app. Restart and update asks for permission, then opens Arvix again.
 
 ## 🤝 Contributing
 
