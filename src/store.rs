@@ -103,7 +103,7 @@ fn configured() -> Option<PathBuf> {
     config_field(&read_config(), "data").map(PathBuf::from)
 }
 
-fn write_config(data: Option<&Path>, theme: Option<&str>) -> Result<()> {
+fn write_config(data: Option<&Path>, theme: Option<&str>, lang: Option<&str>) -> Result<()> {
     let path = config_path().context("找不到程序所在文件夹")?;
     let mut body = String::new();
     if let Some(data) = data {
@@ -112,6 +112,9 @@ fn write_config(data: Option<&Path>, theme: Option<&str>) -> Result<()> {
     if let Some(theme) = theme.filter(|mode| !mode.is_empty()) {
         body.push_str(&format!("theme={theme}\n"));
     }
+    if let Some(lang) = lang.filter(|mode| !mode.is_empty()) {
+        body.push_str(&format!("lang={lang}\n"));
+    }
     if body.is_empty() {
         if path.exists() {
             fs::remove_file(&path)?;
@@ -119,6 +122,10 @@ fn write_config(data: Option<&Path>, theme: Option<&str>) -> Result<()> {
         return Ok(());
     }
     fs::write(&path, body).with_context(|| format!("无法保存设置到 {}", path.display()))
+}
+
+fn saved_lang() -> Option<String> {
+    config_field(&read_config(), "lang")
 }
 
 /// Where versions before 0.3 kept their data.
@@ -203,7 +210,8 @@ impl Store {
             let mode = mode.trim();
             if !mode.is_empty() {
                 let data = config_field(&text, "data").map(PathBuf::from);
-                let _ = write_config(data.as_deref(), Some(mode));
+                let lang = config_field(&text, "lang");
+                let _ = write_config(data.as_deref(), Some(mode), lang.as_deref());
             }
         }
         if config_field(&read_config(), "theme").is_some() {
@@ -232,11 +240,12 @@ impl Store {
             }
         }
         let theme = config_field(&read_config(), "theme");
+        let lang = saved_lang();
         if Some(&to) == default_root().as_ref() {
-            write_config(None, theme.as_deref())?;
+            write_config(None, theme.as_deref(), lang.as_deref())?;
             self.origin = Origin::Default;
         } else {
-            write_config(Some(&to), theme.as_deref())?;
+            write_config(Some(&to), theme.as_deref(), lang.as_deref())?;
             self.origin = Origin::Custom;
         }
         let old = std::mem::replace(&mut self.root, to);
@@ -348,8 +357,19 @@ impl Store {
 
     pub fn save_theme(&self, mode: &str) {
         let data = config_field(&read_config(), "data").map(PathBuf::from);
-        let _ = write_config(data.as_deref(), Some(mode));
+        let lang = saved_lang();
+        let _ = write_config(data.as_deref(), Some(mode), lang.as_deref());
         let _ = fs::remove_file(self.root.join("theme.txt"));
+    }
+
+    pub fn lang(&self) -> crate::lang::Lang {
+        crate::lang::Lang::parse(saved_lang().as_deref().unwrap_or("system"))
+    }
+
+    pub fn save_lang(&self, lang: crate::lang::Lang) {
+        let data = config_field(&read_config(), "data").map(PathBuf::from);
+        let theme = config_field(&read_config(), "theme");
+        let _ = write_config(data.as_deref(), theme.as_deref(), Some(lang.key()));
     }
 }
 

@@ -177,10 +177,17 @@ impl Arvix {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .tooltip(tip(format!(
-                        "{} 每{}{name}走势",
-                        self.period(),
-                        if self.yearly { "月" } else { "日" }
+                    .tooltip(tip(crate::lang::fill(
+                        crate::lang::tr("{} 每{}{}走势", "{} 每{}{}走勢", "{} {} {} trend"),
+                        &[
+                            self.period(),
+                            if self.yearly {
+                                crate::lang::tr("月", "月", "monthly")
+                            } else {
+                                crate::lang::tr("日", "日", "daily")
+                            },
+                            crate::lang::metric_label(name),
+                        ],
                     )))
                     .when(i > 0, |d| {
                         d.child(
@@ -221,7 +228,10 @@ impl Arvix {
                                             .flex_shrink_0()
                                             .text_size(px(13.))
                                             .text_color(p.muted)
-                                            .child(format!("{}{name}", self.scope_word())),
+                                            .child(crate::lang::scope_metric(
+                                                self.scope_word(),
+                                                name,
+                                            )),
                                     )
                                     .child(div().flex_1().h(px(1.)).bg(tint.opacity(0.3))),
                             )
@@ -245,7 +255,11 @@ impl Arvix {
                                             .pb(px(7.))
                                             .text_size(px(12.))
                                             .text_color(p.muted)
-                                            .child(if i == 4 { "条" } else { "元" }),
+                                            .child(if i == 4 {
+                                                crate::lang::tr("条", "條", "rows")
+                                            } else {
+                                                crate::lang::tr("元", "元", "CNY")
+                                            }),
                                     ),
                             ),
                     )
@@ -277,13 +291,19 @@ impl Arvix {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(title(&p, "收支热力图"))
+                    .child(title(
+                        &p,
+                        crate::lang::tr("收支热力图", "收支熱力圖", "Cash heatmap"),
+                    ))
                     .child(muted(&p, self.scope_label(), 13.))
                     .child(div().flex_1())
                     .child(seg(
                         "heat",
                         &p,
-                        &["支出", "收入"],
+                        &[
+                            crate::lang::kind_label("支出"),
+                            crate::lang::kind_label("收入"),
+                        ],
                         usize::from(income),
                         move |i, window, cx| {
                             heat_tx.send(Act::Heat(["支出", "收入"][i]), window, cx)
@@ -300,17 +320,33 @@ impl Arvix {
                         muted(
                             &p,
                             if self.yearly {
-                                "点击日期查看当天收支，再点一次返回全年"
+                                crate::lang::tr(
+                                    "点击日期查看当天收支，再点一次返回全年",
+                                    "點擊日期查看當天收支，再點一次返回全年",
+                                    "Click a day to see that day. Click again to return to the year.",
+                                )
                             } else {
-                                "点击日期查看当天收支，再点一次返回整月"
+                                crate::lang::tr(
+                                    "点击日期查看当天收支，再点一次返回整月",
+                                    "點擊日期查看當天收支，再點一次返回整月",
+                                    "Click a day to see that day. Click again to return to the month.",
+                                )
                             },
                             12.5,
                         )
                         .flex_1(),
                     )
-                    .child(muted(&p, format!("{}少", self.heat), 12.))
+                    .child(muted(
+                        &p,
+                        if crate::lang::is_en() {
+                            format!("Low {}", crate::lang::kind_label(self.heat).to_lowercase())
+                        } else {
+                            format!("{}少", crate::lang::kind_label(self.heat))
+                        },
+                        12.,
+                    ))
                     .children(palette[1..].iter().map(|c| swatch(*c)))
-                    .child(muted(&p, "多", 12.)),
+                    .child(muted(&p, crate::lang::tr("多", "多", "High"), 12.)),
             )
     }
 
@@ -379,7 +415,14 @@ impl Arvix {
                                 )
                             })
                             .tooltip(tip(if disabled {
-                                format!("{key}\n超出已导入的日期范围")
+                                format!(
+                                    "{key}\n{}",
+                                    crate::lang::tr(
+                                        "超出已导入的日期范围",
+                                        "超出已匯入的日期範圍",
+                                        "Outside the imported date range",
+                                    )
+                                )
                             } else {
                                 sum_tip(key, s)
                             }))
@@ -399,17 +442,15 @@ impl Arvix {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(div().flex().gap(px(5.)).children(
-                ["一", "二", "三", "四", "五", "六", "日"].map(|d| {
-                    div()
-                        .flex_1()
-                        .flex()
-                        .justify_center()
-                        .text_size(px(12.5))
-                        .text_color(p.muted)
-                        .child(format!("周{d}"))
-                }),
-            ))
+            .child(div().flex().gap(px(5.)).children((0..7).map(|d| {
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .text_size(px(12.5))
+                    .text_color(p.muted)
+                    .child(crate::lang::weekday(d))
+            })))
             .child(grid)
     }
 
@@ -422,7 +463,7 @@ impl Arvix {
         let offset = jan1.weekday().num_days_from_monday() as usize;
         let weeks = (offset + days).div_ceil(7);
         let gap = 3.;
-        let label_w = 24.;
+        let label_w = if crate::lang::is_en() { 28. } else { 24. };
         let cell = ((width - 28. - label_w) / weeks as f32 - gap)
             .floor()
             .clamp(8., 22.);
@@ -448,7 +489,14 @@ impl Arvix {
                         .bg(if disabled { p.track } else { palette[level] })
                         .when(selected, |d| d.border_2().border_color(p.ink))
                         .tooltip(tip(if disabled {
-                            format!("{key}\n超出已导入的日期范围")
+                            format!(
+                                "{key}\n{}",
+                                crate::lang::tr(
+                                    "超出已导入的日期范围",
+                                    "超出已匯入的日期範圍",
+                                    "Outside the imported date range",
+                                )
+                            )
                         } else {
                             sum_tip(key, s)
                         }))
@@ -471,16 +519,16 @@ impl Arvix {
                 .text_size(px(12.))
                 .text_color(p.muted)
                 .whitespace_nowrap()
-                .child(format!("{m}月"))
+                .child(crate::lang::month_text(m))
         });
-        let weekdays = ["一", "", "三", "", "五", "", ""].map(|d| {
+        let weekdays = (0..7).map(|d| {
             div()
                 .h(px(cell))
                 .flex()
                 .items_center()
                 .text_size(px(11.))
                 .text_color(p.muted)
-                .child(d)
+                .child(crate::lang::weekday_short(d))
         });
         div()
             .flex()
@@ -524,7 +572,7 @@ impl Arvix {
                 .map(|(i, s)| {
                     let key = format!("{year}-{:02}", i + 1);
                     let ok = self.months.contains(&key);
-                    (key, *s, ok, format!("{}月", i + 1))
+                    (key, *s, ok, crate::lang::month_text((i + 1) as u32))
                 })
                 .collect()
         } else {
@@ -639,7 +687,11 @@ impl Arvix {
                 .text_color(p.muted)
                 .child(short((limit * t as f64 / 4.0).round() as i64))
         });
-        let head = if monthly { year } else { &self.month };
+        let head = if monthly {
+            crate::lang::year_text(year)
+        } else {
+            crate::lang::year_month_text(&self.month)
+        };
         let seg_tx = tx.clone();
         let yearly = self.yearly;
         super::widgets::card(&p)
@@ -648,17 +700,31 @@ impl Arvix {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(title(&p, format!("{head} 收支对比")))
+                    .child(title(
+                        &p,
+                        format!(
+                            "{} {}",
+                            head,
+                            crate::lang::tr("收支对比", "收支對比", "Income and expense")
+                        ),
+                    ))
                     .child(div().flex_1())
                     .child(swatch(p.income))
-                    .child(muted(&p, "收入", 12.5))
+                    .child(muted(&p, crate::lang::kind_label("收入"), 12.5))
                     .child(swatch(p.expense).ml(px(6.)))
-                    .child(muted(&p, "支出（元）", 12.5))
+                    .child(muted(
+                        &p,
+                        crate::lang::tr("支出（元）", "支出（元）", "Expense (CNY)"),
+                        12.5,
+                    ))
                     .when(!yearly, |d| {
                         d.child(div().w(px(6.))).child(seg(
                             "bars",
                             &p,
-                            &["按日", "按月"],
+                            &[
+                                crate::lang::tr("按日", "按日", "Day"),
+                                crate::lang::tr("按月", "按月", "Month"),
+                            ],
                             usize::from(self.monthly),
                             move |i, window, cx| seg_tx.send(Act::Monthly(i == 1), window, cx),
                         ))
@@ -721,12 +787,26 @@ impl Arvix {
         let head = div()
             .flex()
             .items_center()
-            .child(title(&p, format!("{}构成", self.heat)))
+            .child(title(
+                &p,
+                if crate::lang::is_en() {
+                    format!("{} breakdown", crate::lang::kind_label(self.heat))
+                } else {
+                    format!(
+                        "{}{}",
+                        crate::lang::kind_label(self.heat),
+                        crate::lang::tr("构成", "構成", " breakdown")
+                    )
+                },
+            ))
             .child(div().flex_1())
             .child(seg(
                 "by",
                 &p,
-                &["分类", "来源"],
+                &[
+                    crate::lang::tr("分类", "分類", "Category"),
+                    crate::lang::tr("来源", "來源", "Source"),
+                ],
                 usize::from(self.by_source),
                 move |i, window, cx| seg_tx.send(Act::BySource(i == 1), window, cx),
             ));
@@ -734,7 +814,20 @@ impl Arvix {
             return div().flex().flex_col().gap(px(8.)).child(head).child(
                 div().py(px(30.)).flex().justify_center().child(muted(
                     &p,
-                    format!("{}无已计{}", self.scope_word(), self.heat),
+                    if crate::lang::is_en() {
+                        format!(
+                            "No counted {} for {}",
+                            crate::lang::kind_label(self.heat).to_lowercase(),
+                            self.scope_word().to_lowercase()
+                        )
+                    } else {
+                        format!(
+                            "{}{}{}",
+                            self.scope_word(),
+                            crate::lang::tr("无已计", "無已計", ""),
+                            crate::lang::kind_label(self.heat)
+                        )
+                    },
                     13.,
                 )),
             );
@@ -752,9 +845,28 @@ impl Arvix {
         let hovered = self.pie_hover.filter(|i| *i < arr.len());
         let pct = |n: i64| format!("{:.1}%", 100.0 * n as f64 / total as f64);
         let (label, amount) = match hovered {
-            Some(i) => (format!("{} · {}", arr[i].0, pct(arr[i].1)), money(arr[i].1)),
+            Some(i) => (
+                format!(
+                    "{} · {}",
+                    crate::lang::group_label(&arr[i].0, self.by_source),
+                    pct(arr[i].1)
+                ),
+                money(arr[i].1),
+            ),
             None => (
-                format!("{}{}（元）", self.scope_word(), self.heat),
+                if crate::lang::is_en() {
+                    format!(
+                        "{} {} (CNY)",
+                        self.scope_word(),
+                        crate::lang::kind_label(self.heat)
+                    )
+                } else {
+                    format!(
+                        "{}{}（元）",
+                        self.scope_word(),
+                        crate::lang::kind_label(self.heat)
+                    )
+                },
                 money(total),
             ),
         };
@@ -825,11 +937,22 @@ impl Arvix {
                     .cursor_pointer()
                     .when(sel || hovered == Some(i), |d| d.bg(p.hover))
                     .hover(move |s| s.bg(p.hover))
-                    .tooltip(tip(format!("查看 {} 的明细", names.join("、"))))
+                    .tooltip(tip(crate::lang::fill(
+                        crate::lang::tr(
+                            "查看 {} 的明细",
+                            "查看 {} 的明細",
+                            "Show transactions for {}",
+                        ),
+                        &[&names
+                            .iter()
+                            .map(|n| crate::lang::group_label(n, self.by_source))
+                            .collect::<Vec<_>>()
+                            .join(crate::lang::tr("、", "、", ", "))],
+                    )))
                     .on_click(tx.click(Act::Pick(Some(pick))))
                     .child(swatch(hex(SERIES[i % SERIES.len()])))
                     .child(
-                        clip(name.clone())
+                        clip(crate::lang::group_label(name, self.by_source))
                             .flex_1()
                             .text_size(px(13.5))
                             .text_color(color),
@@ -909,9 +1032,13 @@ impl Arvix {
                         .flex_col()
                         .child(clip(who.clone()).text_size(px(13.5)))
                         .child(
-                            clip(format!("{} · {}", &r.time[5..10], r.cat))
-                                .text_size(px(12.))
-                                .text_color(p.muted),
+                            clip(format!(
+                                "{} · {}",
+                                &r.time[5..10],
+                                crate::lang::cat_label(&r.cat)
+                            ))
+                            .text_size(px(12.))
+                            .text_color(p.muted),
                         ),
                 )
                 .child(
@@ -931,14 +1058,31 @@ impl Arvix {
                     .flex()
                     .items_center()
                     .mb(px(4.))
-                    .child(title(&p, format!("{}大额收支", self.scope_word())))
+                    .child(title(
+                        &p,
+                        if crate::lang::is_en() {
+                            format!("{} largest items", self.scope_word())
+                        } else {
+                            format!("{}大额收支", self.scope_word())
+                        },
+                    ))
                     .child(div().flex_1())
                     .child(
-                        link("all-ledger", &p, "全部明细 →")
-                            .on_click(tx.click(Act::Page(Page::Ledger))),
+                        link(
+                            "all-ledger",
+                            &p,
+                            crate::lang::tr("全部明细 →", "全部明細 →", "All transactions →"),
+                        )
+                        .on_click(tx.click(Act::Page(Page::Ledger))),
                     ),
             )
-            .when(top.is_empty(), |d| d.child(muted(&p, "暂无收支", 13.)))
+            .when(top.is_empty(), |d| {
+                d.child(muted(
+                    &p,
+                    crate::lang::tr("暂无收支", "暫無收支", "No income or expense"),
+                    13.,
+                ))
+            })
             .children(entries)
     }
 
@@ -973,10 +1117,16 @@ impl Arvix {
             .bg(p.track)
             .text_size(px(12.5))
             .children(
-                ["月份", "收入", "支出", "退款", "净额"]
-                    .iter()
-                    .enumerate()
-                    .map(|(i, n)| cell(i, (*n).into(), p.muted)),
+                [
+                    crate::lang::tr("月份", "月份", "Month"),
+                    crate::lang::kind_label("收入"),
+                    crate::lang::kind_label("支出"),
+                    crate::lang::kind_label("退款"),
+                    crate::lang::metric_label("净额"),
+                ]
+                .iter()
+                .enumerate()
+                .map(|(i, n)| cell(i, (*n).into(), p.muted)),
             );
         let mut total = Sum::default();
         let rows: Vec<_> = sums
@@ -1008,7 +1158,7 @@ impl Arvix {
                             },
                         )
                     })
-                    .child(cell(0, format!("{}月", m + 1), c(p.ink)))
+                    .child(cell(0, crate::lang::month_text((m + 1) as u32), c(p.ink)))
                     .child(cell(1, money(s.inc), c(p.income)))
                     .child(cell(2, money(s.out), c(p.expense)))
                     .child(cell(3, money(s.back), c(p.refund)))
@@ -1023,18 +1173,34 @@ impl Arvix {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(title(&p, format!("{year} 年逐月汇总")).mb(px(4.)))
+            .child(
+                title(
+                    &p,
+                    format!(
+                        "{} {}",
+                        crate::lang::year_text(year),
+                        crate::lang::tr("逐月汇总", "逐月彙總", "monthly totals")
+                    ),
+                )
+                .mb(px(4.)),
+            )
             .child(head)
             .children(rows)
             .child(super::widgets::rule(&p).my(px(6.)))
             .child(muted(
                 &p,
-                format!(
-                    "全年收入 {} · 支出 {} · 退款 {} · 净额 {} 元",
-                    money(total.inc),
-                    money(total.out),
-                    money(total.back),
-                    money(total.net())
+                crate::lang::fill(
+                    crate::lang::tr(
+                        "全年收入 {} · 支出 {} · 退款 {} · 净额 {} 元",
+                        "全年收入 {} · 支出 {} · 退款 {} · 淨額 {} 元",
+                        "Year income {} · expense {} · refund {} · net {}",
+                    ),
+                    &[
+                        &money(total.inc),
+                        &money(total.out),
+                        &money(total.back),
+                        &money(total.net()),
+                    ],
                 ),
                 13.,
             ))

@@ -96,6 +96,7 @@ enum Act {
     MoveData,
     DefaultData,
     Appearance(Appearance),
+    Language(crate::lang::Lang),
     Pin,
     Dismiss,
 }
@@ -178,12 +179,20 @@ pub struct Arvix {
 
 impl Arvix {
     pub fn new(initial: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::lang::set(crate::lang::Lang::System);
         let (store, notice) = match Store::open() {
             Ok(s) => (Some(s), None),
             Err(e) => (
                 None,
                 Some(Notice {
-                    text: format!("无法打开本机数据目录，导入的数据不会被保存：{e:#}"),
+                    text: crate::lang::fill(
+                        crate::lang::tr(
+                            "无法打开本机数据目录，导入的数据不会被保存：{}",
+                            "無法開啟本機資料目錄，匯入的資料不會被儲存：{}",
+                            "Cannot open the local data folder. Imports will not be saved: {}",
+                        ),
+                        &[&crate::lang::show_error(&format!("{e:#}"))],
+                    ),
                     error: true,
                 }),
             ),
@@ -192,9 +201,23 @@ impl Arvix {
             .as_ref()
             .and_then(Store::theme)
             .map_or(Appearance::System, |s| Appearance::parse(&s));
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索对方、商品或分类"));
-        let source_name =
-            cx.new(|cx| InputState::new(window, cx).placeholder("来源名称，例如招商银行"));
+        if let Some(store) = &store {
+            crate::lang::set(store.lang());
+        }
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::lang::tr(
+                "搜索对方、商品或分类",
+                "搜尋對方、商品或分類",
+                "Search party, item or category",
+            ))
+        });
+        let source_name = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::lang::tr(
+                "来源名称，例如招商银行",
+                "來源名稱，例如招商銀行",
+                "Source name, for example China Merchants Bank",
+            ))
+        });
         let subscriptions = vec![
             cx.subscribe_in(&search, window, Self::on_search),
             cx.observe_window_appearance(window, |this, window, cx| {
@@ -332,11 +355,25 @@ impl Arvix {
         let Some(store) = &mut self.store else { return };
         self.notice = Some(match store.relocate(to) {
             Ok(()) => Notice {
-                text: format!("数据已移到 {}，之后都保存在这里", store.root.display()),
+                text: crate::lang::fill(
+                    crate::lang::tr(
+                        "数据已移到 {}，之后都保存在这里",
+                        "資料已移到 {}，之後都保存在這裡",
+                        "Data moved to {}. Future imports will be saved there.",
+                    ),
+                    &[&store.root.display().to_string()],
+                ),
                 error: false,
             },
             Err(e) => Notice {
-                text: format!("更改保存位置失败：{e:#}"),
+                text: crate::lang::fill(
+                    crate::lang::tr(
+                        "更改保存位置失败：{}",
+                        "變更儲存位置失敗：{}",
+                        "Could not change the data folder: {}",
+                    ),
+                    &[&crate::lang::show_error(&format!("{e:#}"))],
+                ),
                 error: true,
             },
         });
@@ -347,7 +384,11 @@ impl Arvix {
     fn pick_data_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = rfd::AsyncFileDialog::new()
             .set_parent(window)
-            .set_title("选择数据保存位置");
+            .set_title(crate::lang::tr(
+                "选择数据保存位置",
+                "選擇資料儲存位置",
+                "Choose where to save data",
+            ));
         cx.spawn(async move |this, cx| {
             if let Some(folder) = dialog.pick_folder().await {
                 let path = folder.path().to_path_buf();
@@ -447,11 +488,21 @@ impl Arvix {
                     let name = path.file_name().map(|n| n.to_string_lossy().to_string());
                     self.notice = Some(match store.remove(&path) {
                         Ok(()) => Notice {
-                            text: format!("已移除 {}", name.unwrap_or_default()),
+                            text: crate::lang::fill(
+                                crate::lang::tr("已移除 {}", "已移除 {}", "Removed {}"),
+                                &[&name.unwrap_or_default()],
+                            ),
                             error: false,
                         },
                         Err(e) => Notice {
-                            text: format!("移除失败：{e:#}"),
+                            text: crate::lang::fill(
+                                crate::lang::tr(
+                                    "移除失败：{}",
+                                    "移除失敗：{}",
+                                    "Could not remove: {}",
+                                ),
+                                &[&crate::lang::show_error(&format!("{e:#}"))],
+                            ),
                             error: true,
                         },
                     });
@@ -462,11 +513,23 @@ impl Arvix {
                 if let Some(store) = &self.store {
                     self.notice = Some(match store.clear() {
                         Ok(()) => Notice {
-                            text: "已清空所有导入数据，原始账单文件不受影响".into(),
+                            text: crate::lang::tr(
+                                "已清空所有导入数据，原始账单文件不受影响",
+                                "已清空所有匯入資料，原始帳單檔案不受影響",
+                                "Cleared imported data. Original statement files were not changed.",
+                            )
+                            .into(),
                             error: false,
                         },
                         Err(e) => Notice {
-                            text: format!("清空失败：{e:#}"),
+                            text: crate::lang::fill(
+                                crate::lang::tr(
+                                    "清空失败：{}",
+                                    "清空失敗：{}",
+                                    "Could not clear: {}",
+                                ),
+                                &[&crate::lang::show_error(&format!("{e:#}"))],
+                            ),
                             error: true,
                         },
                     });
@@ -492,6 +555,34 @@ impl Arvix {
                     store.save_theme(m.key());
                 }
                 self.apply_theme(window, cx);
+            }
+            Act::Language(lang) => {
+                crate::lang::set(lang);
+                if let Some(store) = &self.store {
+                    store.save_lang(lang);
+                }
+                self.search.update(cx, |s, cx| {
+                    s.set_placeholder(
+                        crate::lang::tr(
+                            "搜索对方、商品或分类",
+                            "搜尋對方、商品或分類",
+                            "Search party, item or category",
+                        ),
+                        window,
+                        cx,
+                    )
+                });
+                self.source_name.update(cx, |s, cx| {
+                    s.set_placeholder(
+                        crate::lang::tr(
+                            "来源名称，例如招商银行",
+                            "來源名稱，例如招商銀行",
+                            "Source name, for example China Merchants Bank",
+                        ),
+                        window,
+                        cx,
+                    )
+                });
             }
             Act::Pin => {
                 self.pinned = !self.pinned;
@@ -573,9 +664,9 @@ impl Arvix {
 
     fn scope_word(&self) -> &'static str {
         match (self.day.is_some(), self.yearly) {
-            (true, _) => "当日",
-            (false, true) => "本年",
-            (false, false) => "本月",
+            (true, _) => crate::lang::tr("当日", "當日", "This day"),
+            (false, true) => crate::lang::tr("本年", "本年", "This year"),
+            (false, false) => crate::lang::tr("本月", "本月", "This month"),
         }
     }
 
@@ -583,8 +674,8 @@ impl Arvix {
     fn scope_label(&self) -> String {
         match (&self.day, self.yearly) {
             (Some(d), _) => d.clone(),
-            (None, true) => format!("{}年", &self.month[..4]),
-            (None, false) => self.month.clone(),
+            (None, true) => crate::lang::year_text(&self.month[..4]),
+            (None, false) => crate::lang::year_month_text(&self.month),
         }
     }
 

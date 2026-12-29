@@ -210,9 +210,9 @@ impl Appearance {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::System => "跟随系统",
-            Self::Light => "浅色",
-            Self::Dark => "深色",
+            Self::System => crate::lang::tr("跟随系统", "跟隨系統", "System"),
+            Self::Light => crate::lang::tr("浅色", "淺色", "Light"),
+            Self::Dark => crate::lang::tr("深色", "深色", "Dark"),
         }
     }
 
