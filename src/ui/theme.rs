@@ -2,7 +2,10 @@
 
 use gpui::{App, FontFallbacks, FontFeatures, Hsla, SharedString, Window, rgb};
 use gpui_component::{Theme, ThemeMode};
-use std::sync::{Arc, OnceLock};
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicU8, Ordering},
+};
 
 pub fn hex(c: u32) -> Hsla {
     rgb(c).into()
@@ -145,6 +148,16 @@ pub fn tabular() -> FontFeatures {
     FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }
 
+static FONT: AtomicU8 = AtomicU8::new(13);
+
+pub fn font() -> f32 {
+    FONT.load(Ordering::Relaxed) as f32
+}
+
+pub fn set_font(size: u8) {
+    FONT.store(size.clamp(12, 16), Ordering::Relaxed);
+}
+
 /// Styles the gpui-component widgets (inputs, buttons, menus, tooltips,
 /// scrollbars) with the palette, the way Argus does.
 pub fn apply(dark: bool, window: &mut Window, cx: &mut App) {
@@ -178,7 +191,7 @@ pub fn apply(dark: bool, window: &mut Window, cx: &mut App) {
     c.border = p.line;
     c.input = p.line;
     c.ring = p.accent;
-    tokens.typography.md.size = gpui::px(13.);
+    tokens.typography.md.size = gpui::px(font());
     tokens.typography.sans = sans();
     theme.apply_semantic_tokens(&tokens);
     theme.colors.list_hover = p.hover;

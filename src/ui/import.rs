@@ -285,7 +285,15 @@ impl Arvix {
                         .w(px(40.))
                         .child(crate::lang::raw_label(&r.raw).to_owned()),
                 )
-                .child(div().w(px(72.)).child(format::money(r.amount)))
+                .child(
+                    div()
+                        .w(px(72.))
+                        .child(if r.kind == "支出" || r.raw == "支出" {
+                            format::expense_money(r.amount)
+                        } else {
+                            format::money(r.amount)
+                        }),
+                )
                 .child(
                     widgets::clip(if r.party.is_empty() {
                         r.cat.clone()

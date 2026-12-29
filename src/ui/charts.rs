@@ -1,6 +1,5 @@
 //! Dashboard panels: metric cards, calendar heatmap, bar chart, donut chart and tables.
 
-use crate::ledger::Row;
 use chrono::{Datelike, NaiveDate};
 use gpui::{
     AnyElement, Bounds, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
@@ -9,7 +8,10 @@ use gpui::{
 };
 use std::{collections::HashMap, f32::consts::TAU};
 
-use super::format::{Sum, group, money, short, src_short, tip as sum_tip};
+use super::format::{
+    Sum, delta, expense_money, expense_short, group, kind_money, money, party_name, prev_period,
+    short, signed_money, src_short, tip as sum_tip,
+};
 use super::theme::{SERIES, display, hex};
 use super::widgets::{clip, link, muted, seg, swatch, tip, title};
 use super::{Act, Arvix, Page, Pick, Tx, View};
@@ -169,7 +171,7 @@ impl Arvix {
                 let value = if i == 4 {
                     v.view.len().to_string()
                 } else {
-                    money(v.sum.get(name))
+                    kind_money(name, v.sum.get(name))
                 };
                 div()
                     .id(("metric", i))
@@ -411,7 +413,11 @@ impl Arvix {
                                         .right(px(6.))
                                         .text_size(px(14.))
                                         .whitespace_nowrap()
-                                        .child(short(val)),
+                                        .child(if self.heat == "支出" {
+                                            expense_short(val)
+                                        } else {
+                                            short(val)
+                                        }),
                                 )
                             })
                             .tooltip(tip(if disabled {
@@ -561,7 +567,7 @@ impl Arvix {
             let mut sums = [Sum::default(); 12];
             for r in &self.report.rows {
                 if r.time.starts_with(year)
-                    && self.src_ok(r)
+                    && self.analysis_ok(r)
                     && let Ok(m) = r.time[5..7].parse::<usize>()
                 {
                     sums[m - 1].add(r);
@@ -765,10 +771,17 @@ impl Arvix {
         let mut totals: HashMap<String, i64> = HashMap::new();
         for &i in &v.view {
             let r = &rows[i];
-            if r.kind == self.heat {
+            if self.heat == "支出" {
+                if r.kind == "支出" && r.counted() {
+                    *totals.entry(group(r, self.by_source)).or_default() += r.amount;
+                } else if r.kind == "退款" && r.counted() && r.cat != "退款退回" {
+                    *totals.entry(group(r, self.by_source)).or_default() -= r.amount;
+                }
+            } else if r.kind == self.heat && r.counted() {
                 *totals.entry(group(r, self.by_source)).or_default() += r.amount;
             }
         }
+        totals.retain(|_, n| *n > 0);
         let mut arr: Vec<(String, i64, Vec<String>)> = totals
             .into_iter()
             .map(|(k, n)| (k.clone(), n, vec![k]))
@@ -839,6 +852,7 @@ impl Arvix {
                 names: names.clone(),
                 kind: self.heat,
                 by_source: self.by_source,
+                by_party: false,
             })
             .collect();
         let fracs: Vec<f32> = arr.iter().map(|x| x.1 as f32 / total as f32).collect();
@@ -851,7 +865,7 @@ impl Arvix {
                     crate::lang::group_label(&arr[i].0, self.by_source),
                     pct(arr[i].1)
                 ),
-                money(arr[i].1),
+                kind_money(self.heat, arr[i].1),
             ),
             None => (
                 if crate::lang::is_en() {
@@ -867,7 +881,7 @@ impl Arvix {
                         crate::lang::kind_label(self.heat)
                     )
                 },
-                money(total),
+                kind_money(self.heat, total),
             ),
         };
         let bounds = self.pie_bounds.clone();
@@ -962,7 +976,7 @@ impl Arvix {
                             .flex_shrink_0()
                             .text_size(px(13.5))
                             .text_color(color)
-                            .child(money(*n)),
+                            .child(kind_money(self.heat, *n)),
                     )
                     .child(
                         div()
@@ -987,68 +1001,108 @@ impl Arvix {
     pub(super) fn top_entries(&self, v: &View, tx: &Tx) -> impl IntoElement {
         let p = self.pal;
         let rows = &self.report.rows;
-        let mut top: Vec<&Row> = v
-            .view
-            .iter()
-            .map(|&i| &rows[i])
-            .filter(|r| matches!(r.kind, "收入" | "支出" | "退款"))
+        let mut totals: HashMap<String, (usize, i64, String, String)> = HashMap::new();
+        for &i in &v.view {
+            let r = &rows[i];
+            if !r.counted() || !matches!(r.kind, "收入" | "支出" | "退款") {
+                continue;
+            }
+            let name = party_name(r);
+            let slot = totals
+                .entry(name)
+                .or_insert((0, 0, r.time.clone(), r.src.clone()));
+            slot.0 += 1;
+            match (self.heat, r.kind) {
+                ("收入", "收入") => slot.1 += r.amount,
+                ("支出", "支出") => slot.1 += r.amount,
+                ("支出", "退款") => slot.1 -= r.amount,
+                _ => {}
+            }
+            if r.time > slot.2 {
+                slot.2 = r.time.clone();
+            }
+        }
+        let mut arr: Vec<(String, usize, i64, String, String)> = totals
+            .into_iter()
+            .filter(|(_, (_, amount, _, _))| *amount != 0)
+            .map(|(name, (n, amount, last, src))| (name, n, amount, last, src))
             .collect();
-        top.sort_by_key(|r| std::cmp::Reverse(r.amount));
-        let entries = top.iter().take(4).map(|r| {
-            let (sign, color) = match r.kind {
-                "支出" => ("-", p.expense),
-                "退款" => ("+", p.refund),
-                _ => ("+", p.income),
-            };
-            let who = if r.party.is_empty() || r.party == "/" {
-                &r.cat
-            } else {
-                &r.party
-            };
-            div()
-                .h(px(42.))
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(
-                    div()
-                        .w(px(46.))
-                        .h(px(26.))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(7.))
-                        .bg(p.hover)
-                        .text_size(px(12.))
-                        .text_color(p.link)
-                        .child(src_short(&r.src).to_owned()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(clip(who.clone()).text_size(px(13.5)))
-                        .child(
-                            clip(format!(
-                                "{} · {}",
-                                &r.time[5..10],
-                                crate::lang::cat_label(&r.cat)
-                            ))
+        arr.sort_by(|a, b| b.2.abs().cmp(&a.2.abs()).then(a.0.cmp(&b.0)));
+        let entries = arr
+            .iter()
+            .take(6)
+            .enumerate()
+            .map(|(i, (name, n, amount, last, src))| {
+                let pick = Pick {
+                    name: name.clone(),
+                    names: vec![name.clone()],
+                    kind: self.heat,
+                    by_source: false,
+                    by_party: true,
+                };
+                let sel = self.pick.as_ref() == Some(&pick);
+                div()
+                    .id(("merchant", i))
+                    .h(px(42.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(4.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .when(sel, |d| d.bg(p.hover))
+                    .hover(move |s| s.bg(p.hover))
+                    .on_click(tx.click(Act::Pick(Some(pick))))
+                    .child(
+                        div()
+                            .w(px(46.))
+                            .h(px(26.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(7.))
+                            .bg(p.hover)
                             .text_size(px(12.))
-                            .text_color(p.muted),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(14.5))
-                        .text_color(color)
-                        .child(format!("{sign}{}", money(r.amount))),
-                )
-        });
+                            .text_color(p.link)
+                            .child(src_short(src).to_owned()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(clip(name.clone()).text_size(px(13.5)))
+                            .child(
+                                clip(crate::lang::fill(
+                                    crate::lang::tr(
+                                        "{} 次 · 最近 {}",
+                                        "{} 次 · 最近 {}",
+                                        "{} times · last {}",
+                                    ),
+                                    &[&n.to_string(), &last[..10.min(last.len())]],
+                                ))
+                                .text_size(px(12.))
+                                .text_color(p.muted),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(14.5))
+                            .text_color(if self.heat == "收入" {
+                                p.income
+                            } else {
+                                p.expense
+                            })
+                            .child(money(if self.heat == "支出" {
+                                -*amount
+                            } else {
+                                *amount
+                            })),
+                    )
+            });
         div()
             .flex()
             .flex_col()
@@ -1060,11 +1114,7 @@ impl Arvix {
                     .mb(px(4.))
                     .child(title(
                         &p,
-                        if crate::lang::is_en() {
-                            format!("{} largest items", self.scope_word())
-                        } else {
-                            format!("{}大额收支", self.scope_word())
-                        },
+                        crate::lang::tr("商户汇总", "商戶彙總", "Merchants"),
                     ))
                     .child(div().flex_1())
                     .child(
@@ -1076,7 +1126,16 @@ impl Arvix {
                         .on_click(tx.click(Act::Page(Page::Ledger))),
                     ),
             )
-            .when(top.is_empty(), |d| {
+            .child(muted(
+                &p,
+                crate::lang::tr(
+                    "按当前筛选范围的对方名称汇总，银行户名和钱包店名不会自动对齐。",
+                    "按目前篩選範圍的對方名稱彙總，銀行戶名和錢包店名不會自動對齊。",
+                    "Grouped by the party name in the current filter. Bank and wallet names are not normalized.",
+                ),
+                12.,
+            ))
+            .when(arr.is_empty(), |d| {
                 d.child(muted(
                     &p,
                     crate::lang::tr("暂无收支", "暫無收支", "No income or expense"),
@@ -1086,13 +1145,200 @@ impl Arvix {
             .children(entries)
     }
 
+    /// This month against last month, or this year against last year.
+    pub(super) fn period_compare(&self) -> impl IntoElement {
+        let p = self.pal;
+        let now = self.period_sum(self.period());
+        let prev = prev_period(self.period())
+            .map(|period| self.period_sum(&period))
+            .unwrap_or_default();
+        let (now_label, prev_label, delta_label, heading) = if self.yearly {
+            (
+                crate::lang::tr("本年", "本年", "This year"),
+                crate::lang::tr("上年", "上年", "Last year"),
+                crate::lang::tr("较上年", "較上年", "vs last year"),
+                crate::lang::tr("本年与上年对比", "本年與上年對比", "This year vs last year"),
+            )
+        } else {
+            (
+                crate::lang::tr("本月", "本月", "This month"),
+                crate::lang::tr("上月", "上月", "Last month"),
+                crate::lang::tr("较上月", "較上月", "vs last month"),
+                crate::lang::tr(
+                    "本月与上月对比",
+                    "本月與上月對比",
+                    "This month vs last month",
+                ),
+            )
+        };
+        let names = ["收入", "支出", "退款", "净额"];
+        let tints = [p.income, p.expense, p.refund, p.purple];
+        let groups = names.iter().enumerate().map(|(i, name)| {
+            let tint = tints[i];
+            let a = if *name == "支出" {
+                -now.get(name)
+            } else {
+                now.get(name)
+            };
+            let b = if *name == "支出" {
+                -prev.get(name)
+            } else {
+                prev.get(name)
+            };
+            let d = delta(a, b);
+            let peak = a.abs().max(b.abs()).max(1) as f32;
+            let frac = |v: i64| {
+                if v == 0 {
+                    0.
+                } else {
+                    (v.abs() as f32 / peak).clamp(0.04, 1.)
+                }
+            };
+            let delta_color = if d > 0 {
+                p.income
+            } else if d < 0 {
+                p.expense
+            } else {
+                p.muted
+            };
+            let bar = |value: i64, color: Hsla| {
+                div().h(px(7.)).w_full().rounded(px(3.)).bg(p.track).child(
+                    div()
+                        .h_full()
+                        .w(relative(frac(value)))
+                        .rounded(px(3.))
+                        .bg(color),
+                )
+            };
+            div()
+                .id(("compare", i))
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .px(px(14.))
+                .py(px(12.))
+                .when(i > 0, |d| d.border_l_1().border_color(p.line))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(div().size(px(6.)).rounded_full().bg(tint))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(p.muted)
+                                .child(crate::lang::metric_label(name)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(p.muted)
+                                        .child(now_label),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(22.))
+                                        .line_height(px(30.))
+                                        .font_family(display())
+                                        .font_weight(FontWeight::LIGHT)
+                                        .text_color(p.ink)
+                                        .whitespace_nowrap()
+                                        .child(money(a)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_end()
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(p.muted)
+                                        .child(prev_label),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(14.))
+                                        .text_color(p.muted)
+                                        .whitespace_nowrap()
+                                        .child(money(b)),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(bar(a, tint))
+                        .child(bar(b, p.muted.opacity(0.45))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(p.muted)
+                                .child(delta_label),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(delta_color)
+                                .whitespace_nowrap()
+                                .child(signed_money(d)),
+                        ),
+                )
+        });
+        super::widgets::card(&p)
+            .gap(px(0.))
+            .p(px(0.))
+            .overflow_hidden()
+            .child(
+                div()
+                    .px(px(14.))
+                    .pt(px(12.))
+                    .pb(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(title(&p, heading))
+                    .child(div().flex_1())
+                    .child(swatch(p.ink))
+                    .child(muted(&p, now_label, 12.))
+                    .child(swatch(p.muted.opacity(0.45)).ml(px(4.)))
+                    .child(muted(&p, prev_label, 12.)),
+            )
+            .child(div().flex().w_full().children(groups))
+    }
+
     pub(super) fn year_table(&self, tx: &Tx) -> impl IntoElement {
         let p = self.pal;
         let year = &self.month[..4];
         let mut sums = [Sum::default(); 12];
         for r in &self.report.rows {
             if r.time.starts_with(year)
-                && self.src_ok(r)
+                && self.analysis_ok(r)
                 && let Ok(m) = r.time[5..7].parse::<usize>()
             {
                 sums[m - 1].add(r);
@@ -1160,7 +1406,7 @@ impl Arvix {
                     })
                     .child(cell(0, crate::lang::month_text((m + 1) as u32), c(p.ink)))
                     .child(cell(1, money(s.inc), c(p.income)))
-                    .child(cell(2, money(s.out), c(p.expense)))
+                    .child(cell(2, expense_money(s.out), c(p.expense)))
                     .child(cell(3, money(s.back), c(p.refund)))
                     .child(cell(
                         4,
@@ -1197,7 +1443,7 @@ impl Arvix {
                     ),
                     &[
                         &money(total.inc),
-                        &money(total.out),
+                        &expense_money(total.out),
                         &money(total.back),
                         &money(total.net()),
                     ],

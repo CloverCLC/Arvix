@@ -1,0 +1,117 @@
+# Publishes a GitHub Release when a version tag is pushed.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Verify tag
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Tag matches Cargo.toml and sits on main
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "$env:GITHUB_REF_NAME"
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          if ($tag -ne "v$version") {
+            throw "Tag $tag does not match Cargo.toml version $version"
+          }
+          git fetch origin main
+          git merge-base --is-ancestor HEAD origin/main
+          if ($LASTEXITCODE -ne 0) {
+            throw "$tag is not on main. Push the version commit to main, then push the tag."
+          }
+
+  check:
+    needs: verify
+    uses: ./.github/workflows/check.yml
+
+  build:
+    name: Build Windows release
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Version
+        shell: pwsh
+        run: |
+          $version = "$env:GITHUB_REF_NAME".TrimStart("v")
+          echo "VERSION=$version" >> $env:GITHUB_ENV
+      - name: Build
+        run: cargo build --locked --release
+      - name: Package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $name = "Arvix-v$env:VERSION-windows-x64"
+          New-Item -ItemType Directory -Path dist/$name | Out-Null
+          Copy-Item target/release/arvix.exe, LICENSE, README.md, README.zh-TW.md, README.en.md, CHANGELOG.md dist/$name
+          Compress-Archive -Path dist/$name -DestinationPath dist/$name.zip
+          $hash = (Get-FileHash dist/$name.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.zip" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-windows-x64
+          path: dist
+      - name: Release notes
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          python3 - "$version" <<'PY'
+          import pathlib, sys
+          version = sys.argv[1]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          heading = f"## {version}"
+          start = text.find(heading)
+          if start < 0:
+              notes = f"Arvix {version}\n"
+          else:
+              rest = text[start + len(heading):]
+              nxt = rest.find("\n## ")
+              notes = (heading + (rest if nxt < 0 else rest[:nxt])).strip() + "\n"
+          pathlib.Path("notes.md").write_text(notes, encoding="utf-8")
+          PY
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
+            --title "Arvix $GITHUB_REF_NAME" --notes-file notes.md

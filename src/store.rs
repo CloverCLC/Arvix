@@ -103,29 +103,151 @@ fn configured() -> Option<PathBuf> {
     config_field(&read_config(), "data").map(PathBuf::from)
 }
 
-fn write_config(data: Option<&Path>, theme: Option<&str>, lang: Option<&str>) -> Result<()> {
-    let path = config_path().context("找不到程序所在文件夹")?;
+/// Settings kept beside the program. Missing keys keep the defaults.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prefs {
+    pub data: Option<PathBuf>,
+    pub theme: Option<String>,
+    pub lang: Option<String>,
+    pub pinned: bool,
+    pub font: u8,
+    pub yearly: bool,
+    /// Heatmap metric: `支出` or `收入`.
+    pub heat: String,
+    pub updates: bool,
+    /// When true, analysis totals leave out transfers and red packets.
+    pub exclude_xfer: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            data: None,
+            theme: None,
+            lang: None,
+            pinned: false,
+            font: 13,
+            yearly: false,
+            heat: "支出".into(),
+            updates: true,
+            exclude_xfer: false,
+        }
+    }
+}
+
+impl Prefs {
+    pub fn load() -> Self {
+        parse_prefs(&read_config())
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let path = config_path().context("找不到程序所在文件夹")?;
+        let body = format_prefs(self);
+        if body.is_empty() {
+            if path.exists() {
+                fs::remove_file(&path)?;
+            }
+            return Ok(());
+        }
+        fs::write(&path, body).with_context(|| format!("无法保存设置到 {}", path.display()))
+    }
+}
+
+fn flag(text: &str, key: &str) -> Option<bool> {
+    match config_field(text, key).as_deref() {
+        Some("1" | "true" | "on" | "yes") => Some(true),
+        Some("0" | "false" | "off" | "no") => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_prefs(text: &str) -> Prefs {
+    let mut prefs = Prefs {
+        data: config_field(text, "data").map(PathBuf::from),
+        theme: config_field(text, "theme"),
+        lang: config_field(text, "lang"),
+        ..Prefs::default()
+    };
+    if let Some(on) = flag(text, "pin") {
+        prefs.pinned = on;
+    }
+    if let Some(font) = config_field(text, "font").and_then(|s| s.parse().ok()) {
+        prefs.font = clamp_font(font);
+    }
+    if let Some(on) = flag(text, "yearly") {
+        prefs.yearly = on;
+    } else if config_field(text, "period").as_deref() == Some("year") {
+        prefs.yearly = true;
+    }
+    if let Some(heat) = config_field(text, "heat") {
+        prefs.heat = if heat == "收入" || heat.eq_ignore_ascii_case("income") {
+            "收入".into()
+        } else {
+            "支出".into()
+        };
+    }
+    if let Some(on) = flag(text, "updates") {
+        prefs.updates = on;
+    }
+    if let Some(on) = flag(text, "noxfer") {
+        prefs.exclude_xfer = on;
+    }
+    prefs
+}
+
+fn format_prefs(prefs: &Prefs) -> String {
     let mut body = String::new();
-    if let Some(data) = data {
+    if let Some(data) = &prefs.data {
         body.push_str(&format!("data={}\n", data.display()));
     }
-    if let Some(theme) = theme.filter(|mode| !mode.is_empty()) {
+    if let Some(theme) = prefs.theme.as_deref().filter(|mode| !mode.is_empty()) {
         body.push_str(&format!("theme={theme}\n"));
     }
-    if let Some(lang) = lang.filter(|mode| !mode.is_empty()) {
+    if let Some(lang) = prefs.lang.as_deref().filter(|mode| !mode.is_empty()) {
         body.push_str(&format!("lang={lang}\n"));
     }
-    if body.is_empty() {
-        if path.exists() {
-            fs::remove_file(&path)?;
-        }
-        return Ok(());
+    if prefs.pinned {
+        body.push_str("pin=1\n");
     }
-    fs::write(&path, body).with_context(|| format!("无法保存设置到 {}", path.display()))
+    if prefs.font != 13 {
+        body.push_str(&format!("font={}\n", clamp_font(prefs.font)));
+    }
+    if prefs.yearly {
+        body.push_str("yearly=1\n");
+    }
+    if prefs.heat == "收入" {
+        body.push_str("heat=收入\n");
+    }
+    if !prefs.updates {
+        body.push_str("updates=0\n");
+    }
+    if prefs.exclude_xfer {
+        body.push_str("noxfer=1\n");
+    }
+    body
+}
+
+fn clamp_font(font: u8) -> u8 {
+    font.clamp(12, 16)
+}
+
+fn write_prefs(prefs: &Prefs) -> Result<()> {
+    prefs.save()
+}
+
+fn update_prefs(edit: impl FnOnce(&mut Prefs)) -> Result<()> {
+    let mut prefs = Prefs::load();
+    edit(&mut prefs);
+    write_prefs(&prefs)
 }
 
 fn saved_lang() -> Option<String> {
-    config_field(&read_config(), "lang")
+    Prefs::load().lang
+}
+
+/// Saves one preference without dropping the others.
+pub fn save_prefs(edit: impl FnOnce(&mut Prefs)) {
+    let _ = update_prefs(edit);
 }
 
 /// Where versions before 0.3 kept their data.
@@ -203,18 +325,17 @@ impl Store {
         if !old.is_file() {
             return;
         }
-        let text = read_config();
-        if config_field(&text, "theme").is_none()
+        let mut prefs = Prefs::load();
+        if prefs.theme.is_none()
             && let Ok(mode) = fs::read_to_string(&old)
         {
             let mode = mode.trim();
             if !mode.is_empty() {
-                let data = config_field(&text, "data").map(PathBuf::from);
-                let lang = config_field(&text, "lang");
-                let _ = write_config(data.as_deref(), Some(mode), lang.as_deref());
+                prefs.theme = Some(mode.to_owned());
+                let _ = prefs.save();
             }
         }
-        if config_field(&read_config(), "theme").is_some() {
+        if Prefs::load().theme.is_some() {
             let _ = fs::remove_file(old);
         }
     }
@@ -239,18 +360,30 @@ impl Store {
                 copy_atomic(&dir.path(), &target)?;
             }
         }
-        let theme = config_field(&read_config(), "theme");
-        let lang = saved_lang();
-        if Some(&to) == default_root().as_ref() {
-            write_config(None, theme.as_deref(), lang.as_deref())?;
-            self.origin = Origin::Default;
-        } else {
-            write_config(Some(&to), theme.as_deref(), lang.as_deref())?;
-            self.origin = Origin::Custom;
+        for name in ["formats.txt", "corrections.txt"] {
+            let from = self.root.join(name);
+            let dest = to.join(name);
+            if from.is_file() && !dest.exists() {
+                fs::copy(&from, &dest)?;
+            }
         }
+        update_prefs(|prefs| {
+            prefs.data = if Some(&to) == default_root().as_ref() {
+                None
+            } else {
+                Some(to.clone())
+            };
+        })?;
+        self.origin = if Some(&to) == default_root().as_ref() {
+            Origin::Default
+        } else {
+            Origin::Custom
+        };
         let old = std::mem::replace(&mut self.root, to);
         let _ = fs::remove_dir_all(old.join("imports"));
         let _ = fs::remove_file(old.join("theme.txt"));
+        let _ = fs::remove_file(old.join("formats.txt"));
+        let _ = fs::remove_file(old.join("corrections.txt"));
         let _ = fs::remove_dir(&old);
         Ok(())
     }
@@ -268,6 +401,24 @@ impl Store {
         maps.retain(|m| m.header != map.header);
         maps.push(map);
         crate::ledger::guess::save_maps(&self.root.join("formats.txt"), &maps)
+    }
+
+    pub fn fixes(&self) -> crate::ledger::Fixes {
+        crate::ledger::fix::load(&self.root.join("corrections.txt"))
+    }
+
+    pub fn save_fix(&self, src: &str, key: &str, fix: crate::ledger::Fix) -> Result<()> {
+        anyhow::ensure!(
+            !src.is_empty() && !key.is_empty(),
+            "没有稳定流水键，不能保存修正"
+        );
+        let mut fixes = self.fixes();
+        if fix.cat.is_none() && fix.include.is_none() {
+            fixes.remove(&(src.to_owned(), key.to_owned()));
+        } else {
+            fixes.insert((src.to_owned(), key.to_owned()), fix);
+        }
+        crate::ledger::fix::save(&self.root.join("corrections.txt"), &fixes)
     }
 
     pub fn files(&self) -> Vec<PathBuf> {
@@ -347,6 +498,7 @@ impl Store {
     pub fn clear(&self) -> Result<()> {
         fs::remove_dir_all(self.imports())?;
         fs::create_dir_all(self.imports())?;
+        let _ = fs::remove_file(self.root.join("corrections.txt"));
         Ok(())
     }
 
@@ -356,9 +508,7 @@ impl Store {
     }
 
     pub fn save_theme(&self, mode: &str) {
-        let data = config_field(&read_config(), "data").map(PathBuf::from);
-        let lang = saved_lang();
-        let _ = write_config(data.as_deref(), Some(mode), lang.as_deref());
+        save_prefs(|prefs| prefs.theme = Some(mode.to_owned()));
         let _ = fs::remove_file(self.root.join("theme.txt"));
     }
 
@@ -367,9 +517,7 @@ impl Store {
     }
 
     pub fn save_lang(&self, lang: crate::lang::Lang) {
-        let data = config_field(&read_config(), "data").map(PathBuf::from);
-        let theme = config_field(&read_config(), "theme");
-        let _ = write_config(data.as_deref(), theme.as_deref(), Some(lang.key()));
+        save_prefs(|prefs| prefs.lang = Some(lang.key().to_owned()));
     }
 }
 
@@ -397,5 +545,46 @@ mod tests {
         assert!(!from.exists());
         assert_eq!(remembered, Some(to));
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn prefs_keep_unrelated_keys() {
+        let text = format_prefs(&Prefs {
+            data: Some(PathBuf::from(r"D:\books")),
+            theme: Some("dark".into()),
+            lang: Some("en".into()),
+            pinned: true,
+            font: 15,
+            yearly: true,
+            heat: "收入".into(),
+            updates: false,
+            exclude_xfer: true,
+        });
+        let mut prefs = parse_prefs(&text);
+        prefs.theme = Some("light".into());
+        let again = parse_prefs(&format_prefs(&prefs));
+        assert_eq!(again.data, Some(PathBuf::from(r"D:\books")));
+        assert_eq!(again.theme.as_deref(), Some("light"));
+        assert_eq!(again.lang.as_deref(), Some("en"));
+        assert!(again.pinned);
+        assert_eq!(again.font, 15);
+        assert!(again.yearly);
+        assert_eq!(again.heat, "收入");
+        assert!(!again.updates);
+        assert!(again.exclude_xfer);
+        assert_eq!(parse_prefs("theme=dark\n").font, 13);
+        assert!(parse_prefs("").updates);
+        assert!(!parse_prefs("").exclude_xfer);
+        let kept = format_prefs(&parse_prefs(
+            "theme=dark\nlang=zh\ndata=D:\\books\npin=1\nfont=15\nyearly=1\nheat=收入\nupdates=0\n",
+        ));
+        assert!(kept.contains("theme=dark"));
+        assert!(kept.contains("lang=zh"));
+        assert!(kept.contains("data=D:\\books"));
+        assert!(kept.contains("pin=1"));
+        assert!(kept.contains("font=15"));
+        assert!(kept.contains("yearly=1"));
+        assert!(kept.contains("heat=收入"));
+        assert!(kept.contains("updates=0"));
     }
 }

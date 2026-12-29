@@ -378,6 +378,32 @@ const ERRORS: &[(&str, &str, &str)] = &[
         "這組列讀不出流水，請繼續改。",
         "These columns produced no transactions. Keep adjusting them.",
     ),
+    ("无法连接 GitHub", "無法連線 GitHub", "Cannot reach GitHub"),
+    (
+        "GitHub 返回错误",
+        "GitHub 傳回錯誤",
+        "GitHub returned an error",
+    ),
+    (
+        "GitHub 返回的发布信息无法读取",
+        "GitHub 傳回的發布資訊無法讀取",
+        "The GitHub release response could not be read",
+    ),
+    (
+        "没有找到发布信息",
+        "沒有找到發布資訊",
+        "No release information found",
+    ),
+    (
+        "没有稳定流水键，不能保存修正",
+        "沒有穩定流水鍵，不能儲存修正",
+        "This row has no stable key, so the correction cannot be saved",
+    ),
+    (
+        "无法保存修正到",
+        "無法儲存修正到",
+        "Cannot save corrections to",
+    ),
 ];
 
 pub fn weekday(day: usize) -> &'static str {

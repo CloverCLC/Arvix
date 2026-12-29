@@ -699,7 +699,7 @@ impl Arvix {
         )
     }
 
-    pub(super) fn status(&self) -> impl IntoElement {
+    pub(super) fn status(&self, tx: &Tx) -> impl IntoElement {
         let p = self.pal;
         let rep = &self.report;
         let text = if rep.rows.is_empty() {
@@ -712,25 +712,37 @@ impl Arvix {
         } else {
             crate::lang::fill(
                 crate::lang::tr(
-                    "{} 至 {}  /  {} 条流水 · {} 份账单 · {} 条银行配对 · {} 条银行待核 · 数据仅保存在本机",
-                    "{} 至 {}  /  {} 條流水 · {} 份帳單 · {} 條銀行配對 · {} 條銀行待核 · 資料僅保存在本機",
-                    "{} to {}  /  {} transactions · {} files · {} bank matches · {} unmatched bank rows · Stored locally",
+                    "{} 至 {}  /  {} 条流水 · {} 份账单 · 银行配对 {} · 银行待核 {} · 数据仅保存在本机",
+                    "{} 至 {}  /  {} 條流水 · {} 份帳單 · 銀行配對 {} · 銀行待核 {} · 資料僅保存在本機",
+                    "{} to {}  /  {} transactions · {} files · bank matches {} · unmatched {} · Stored locally",
                 ),
                 &[
                     &self.start,
                     &self.end,
                     &rep.rows.len().to_string(),
                     &rep.files.len().to_string(),
-                    &rep.rows
-                        .iter()
-                        .filter(|r| r.kind == "重复")
-                        .count()
-                        .to_string(),
-                    &rep.rows
-                        .iter()
-                        .filter(|r| r.kind == "待核")
-                        .count()
-                        .to_string(),
+                    &format!(
+                        "{}（{} 元）",
+                        rep.rows.iter().filter(|r| r.kind == "重复").count(),
+                        super::format::money(
+                            rep.rows
+                                .iter()
+                                .filter(|r| r.kind == "重复")
+                                .map(|r| r.amount)
+                                .sum()
+                        )
+                    ),
+                    &format!(
+                        "{}（{} 元）",
+                        rep.rows.iter().filter(|r| r.kind == "待核").count(),
+                        super::format::money(
+                            rep.rows
+                                .iter()
+                                .filter(|r| r.kind == "待核")
+                                .map(|r| r.amount)
+                                .sum()
+                        )
+                    ),
                 ],
             )
         };
@@ -752,6 +764,26 @@ impl Arvix {
                     .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
             )
             .child(clip(text))
+            .when_some(
+                match &self.update {
+                    super::UpdateState::Available(remote) => Some(remote.version.clone()),
+                    _ => None,
+                },
+                |d, version| {
+                    d.child(
+                        link(
+                            "status-update",
+                            &p,
+                            crate::lang::fill(
+                                crate::lang::tr("发现新版本 v{}", "發現新版本 v{}", "Update {}"),
+                                &[&version],
+                            ),
+                        )
+                        .text_size(px(12.))
+                        .on_click(tx.click(Act::OpenUpdates)),
+                    )
+                },
+            )
     }
 }
 

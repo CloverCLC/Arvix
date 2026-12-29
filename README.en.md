@@ -12,7 +12,7 @@
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D4)](#-requirements)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-A42E2B?logo=gnu&logoColor=white)](LICENSE)
 
-[Features](#-features) · [Statements](#-supported-statements) · [Usage](#-usage) · [Privacy](#-privacy) · [Build](#-build-from-source)
+[Features](#-features) · [Statements](#-supported-statements) · [Usage](#-usage) · [Privacy](#-privacy) · [Build](#-build-from-source) · [Release](#-release)
 
 </div>
 
@@ -48,7 +48,7 @@ Only CNY statements are supported.
 4. On the cash calendar, click a day to see that day's activity. Click again to return to the month or year.
 5. Check unmatched bank rows on the Unmatched page.
 
-Settings can change appearance and interface language, and move the data folder.
+Settings lists sections on the left and can search them. You can change appearance, interface language and text size, remember keeping the window on top, choose whether the calendar starts on the month or the year, choose whether the heatmap starts on expenses or income, move the data folder, and check for updates.
 
 ## 📊 How totals are counted
 
@@ -63,7 +63,7 @@ CCB exports often hide the channel. Unmatched card spending is still counted fro
 
 ## 🔒 Privacy
 
-Arvix reads and processes statements on this computer. Imported copies, recognized layouts, appearance and language settings stay local. The program does not upload transactions or collect usage statistics.
+Arvix reads and processes statements on this computer. Imported copies, recognized layouts and interface settings stay local. The program does not upload transactions or collect usage statistics. An update check asks GitHub for the latest version and does not send statements.
 
 The default data folder sits beside the program:
 
@@ -75,7 +75,7 @@ ArvixData/
   formats.txt    Confirmed sheet layouts
 ```
 
-`Arvix.ini` stores the theme, the interface language, and any data folder you chose. Theme and language are not stored in `ArvixData`.
+`Arvix.ini` stores appearance, interface language, text size, keep-on-top, the default period, the default heatmap, whether to check for updates, and any data folder you chose. These settings are not stored in `ArvixData`.
 
 The data folder is chosen in this order:
 
@@ -98,6 +98,7 @@ Clearing data in the app only deletes the copies Arvix saved. The original expor
 | Import statements | Ctrl + O |
 | Search party, item or category | Ctrl + F |
 | Keep the window on top | The pin button on the title bar |
+| Search settings | Ctrl + F on the Settings page |
 
 ## 🔧 Build from source
 
@@ -119,6 +120,25 @@ Run tests:
 ```powershell
 cargo test --release
 ```
+
+## 📦 Release
+
+Maintainers publish in this order:
+
+1. Create a branch from `main`. If needed, run `.\scripts\release.ps1` to raise the version, then fill in `CHANGELOG.md`.
+2. Open a pull request and merge it into `main` after checks pass.
+3. Tag the merged commit and push the tag:
+
+```powershell
+git checkout main
+git pull
+git tag v0.4.0
+git push origin v0.4.0
+```
+
+Replace `v0.4.0` with the version in `Cargo.toml`. The tag must be `v` plus that version. Pushing the tag makes GitHub Actions test, build the Windows program, and publish a Release with the zip and SHA-256 sums.
+
+A portable copy can check for updates in Settings. When a newer version is found, open the download page, close Arvix, then replace `arvix.exe`.
 
 ## 🤝 Contributing
 

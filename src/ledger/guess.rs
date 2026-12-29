@@ -200,7 +200,21 @@ pub fn apply(table: &[Vec<String>], map: &Map, file: usize) -> Result<Vec<Row>> 
         rows.push(row);
     }
     ensure!(!rows.is_empty(), "文件无交易");
+    assign_keys(&mut rows);
     Ok(rows)
+}
+
+/// Dedup keys for guessed layouts: source, date, amount, party and the
+/// occurrence of that signature in this file. Line numbers are not used.
+fn assign_keys(rows: &mut [Row]) {
+    let mut seen = std::collections::HashMap::<String, usize>::new();
+    for row in rows {
+        let date = row.time.get(..10).unwrap_or(row.time.as_str());
+        let sig = format!("{}:{}:{}:{}", row.src, date, row.amount, row.party);
+        let n = seen.entry(sig.clone()).or_insert(0);
+        *n += 1;
+        row.key = format!("{sig}#{n}");
+    }
 }
 
 fn header_row(table: &[Vec<String>]) -> Option<usize> {
@@ -442,5 +456,47 @@ mod tests {
         assert_eq!(guess.preview[0].raw, "支出");
         assert_eq!(guess.preview[0].amount, 1250);
         assert_eq!(guess.preview[1].raw, "收入");
+        assert_eq!(guess.preview[0].key, "招商银行:2026-12-03:1250:便利店#1");
+    }
+
+    fn sheet(extra_blank: bool) -> Vec<Vec<String>> {
+        let mut table = vec![
+            vec!["某某银行交易明细".into()],
+            vec!["招商银行".into(), "客户名称:张三".into()],
+            vec![
+                "交易日期".into(),
+                "交易金额".into(),
+                "对方户名".into(),
+                "摘要".into(),
+            ],
+            vec![
+                "2026-12-03".into(),
+                "-12.50".into(),
+                "便利店".into(),
+                "消费".into(),
+            ],
+            vec![
+                "2026-12-03".into(),
+                "-12.50".into(),
+                "便利店".into(),
+                "消费".into(),
+            ],
+        ];
+        if extra_blank {
+            table.insert(3, vec![]);
+            table.insert(0, vec![]);
+        }
+        table
+    }
+
+    #[test]
+    fn guessed_keys_ignore_line_numbers() {
+        let a = detect(&sheet(false)).unwrap();
+        let b = detect(&sheet(true)).unwrap();
+        assert_ne!(a.preview[0].line, b.preview[0].line);
+        assert_eq!(a.preview[0].key, b.preview[0].key);
+        assert_eq!(a.preview[0].key, "招商银行:2026-12-03:1250:便利店#1");
+        assert_eq!(a.preview[1].key, "招商银行:2026-12-03:1250:便利店#2");
+        assert_eq!(b.preview[1].key, a.preview[1].key);
     }
 }

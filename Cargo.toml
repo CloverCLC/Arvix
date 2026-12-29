@@ -14,6 +14,8 @@ gpui-component = { version = "=1.2.0", default-features = false, features = ["gp
 gpui-kit-assets = { version = "=1.2.0", default-features = false, features = ["gpui-pre", "bundled"] }
 raw-window-handle = "0.6"
 rfd = "0.15"
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [target.'cfg(windows)'.dependencies]
 gpui_platform_windows = { version = "=0.3.0", default-features = false, features = ["d3d11"] }
