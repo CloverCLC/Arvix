@@ -79,13 +79,46 @@ pub fn default_root() -> Option<PathBuf> {
     Some(exe_dir()?.join(DATA_DIR))
 }
 
+fn config_path() -> Option<PathBuf> {
+    Some(exe_dir()?.join(CONFIG))
+}
+
+fn read_config() -> String {
+    config_path()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .unwrap_or_default()
+}
+
+fn config_field(text: &str, key: &str) -> Option<String> {
+    let prefix = format!("{key}=");
+    text.lines()
+        .find_map(|line| line.trim().strip_prefix(&prefix))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
 /// The folder named by `Arvix.ini`, if any.
 fn configured() -> Option<PathBuf> {
-    let text = fs::read_to_string(exe_dir()?.join(CONFIG)).ok()?;
-    text.lines()
-        .find_map(|l| l.trim().strip_prefix("data="))
-        .map(|s| PathBuf::from(s.trim()))
-        .filter(|p| !p.as_os_str().is_empty())
+    config_field(&read_config(), "data").map(PathBuf::from)
+}
+
+fn write_config(data: Option<&Path>, theme: Option<&str>) -> Result<()> {
+    let path = config_path().context("找不到程序所在文件夹")?;
+    let mut body = String::new();
+    if let Some(data) = data {
+        body.push_str(&format!("data={}\n", data.display()));
+    }
+    if let Some(theme) = theme.filter(|mode| !mode.is_empty()) {
+        body.push_str(&format!("theme={theme}\n"));
+    }
+    if body.is_empty() {
+        if path.exists() {
+            fs::remove_file(&path)?;
+        }
+        return Ok(());
+    }
+    fs::write(&path, body).with_context(|| format!("无法保存设置到 {}", path.display()))
 }
 
 /// Where versions before 0.3 kept their data.
@@ -152,7 +185,30 @@ impl Store {
     fn at(root: PathBuf, origin: Origin) -> Result<Self> {
         fs::create_dir_all(root.join("imports"))
             .with_context(|| format!("无法创建 {}", root.display()))?;
-        Ok(Self { root, origin })
+        let store = Self { root, origin };
+        store.take_theme_out_of_data();
+        Ok(store)
+    }
+
+    /// Older versions kept the appearance in the data folder. Move it beside the program.
+    fn take_theme_out_of_data(&self) {
+        let old = self.root.join("theme.txt");
+        if !old.is_file() {
+            return;
+        }
+        let text = read_config();
+        if config_field(&text, "theme").is_none()
+            && let Ok(mode) = fs::read_to_string(&old)
+        {
+            let mode = mode.trim();
+            if !mode.is_empty() {
+                let data = config_field(&text, "data").map(PathBuf::from);
+                let _ = write_config(data.as_deref(), Some(mode));
+            }
+        }
+        if config_field(&read_config(), "theme").is_some() {
+            let _ = fs::remove_file(old);
+        }
     }
 
     /// Moves the saved data to `to` and remembers it for the next start.
@@ -175,19 +231,12 @@ impl Store {
                 copy_atomic(&dir.path(), &target)?;
             }
         }
-        let theme = self.root.join("theme.txt");
-        if theme.is_file() && !to.join("theme.txt").exists() {
-            fs::copy(&theme, to.join("theme.txt"))?;
-        }
-        let config = exe_dir().context("找不到程序所在文件夹")?.join(CONFIG);
+        let theme = config_field(&read_config(), "theme");
         if Some(&to) == default_root().as_ref() {
-            if config.exists() {
-                fs::remove_file(&config)?;
-            }
+            write_config(None, theme.as_deref())?;
             self.origin = Origin::Default;
         } else {
-            fs::write(&config, format!("data={}\n", to.display()))
-                .with_context(|| format!("无法保存设置到 {}", config.display()))?;
+            write_config(Some(&to), theme.as_deref())?;
             self.origin = Origin::Custom;
         }
         let old = std::mem::replace(&mut self.root, to);
@@ -293,11 +342,14 @@ impl Store {
     }
 
     pub fn theme(&self) -> Option<String> {
-        fs::read_to_string(self.root.join("theme.txt")).ok()
+        config_field(&read_config(), "theme")
+            .or_else(|| fs::read_to_string(self.root.join("theme.txt")).ok())
     }
 
     pub fn save_theme(&self, mode: &str) {
-        let _ = fs::write(self.root.join("theme.txt"), mode);
+        let data = config_field(&read_config(), "data").map(PathBuf::from);
+        let _ = write_config(data.as_deref(), Some(mode));
+        let _ = fs::remove_file(self.root.join("theme.txt"));
     }
 }
 
@@ -321,7 +373,7 @@ mod tests {
 
         assert_eq!(store.root, to);
         assert!(to.join("imports").join("0001").join("bill.csv").is_file());
-        assert!(to.join("theme.txt").is_file());
+        assert!(!to.join("theme.txt").exists());
         assert!(!from.exists());
         assert_eq!(remembered, Some(to));
         let _ = fs::remove_dir_all(&base);
