@@ -22,7 +22,7 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement;
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
-use format::{Sum, group};
+use format::{Sum, group, party_name};
 use theme::{Appearance, Pal, pal};
 
 actions!(arvix, [Find, OpenFiles]);
@@ -52,6 +52,79 @@ const PAGES: [(Page, &str); 5] = [
     (Page::Settings, "设置"),
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SettingsSection {
+    Appearance,
+    Display,
+    Data,
+    Updates,
+    Notes,
+    Shortcuts,
+    About,
+}
+
+impl SettingsSection {
+    const ALL: [Self; 7] = [
+        Self::Appearance,
+        Self::Display,
+        Self::Data,
+        Self::Updates,
+        Self::Notes,
+        Self::Shortcuts,
+        Self::About,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Appearance => "settings-appearance",
+            Self::Display => "settings-display",
+            Self::Data => "settings-data",
+            Self::Updates => "settings-updates",
+            Self::Notes => "settings-notes",
+            Self::Shortcuts => "settings-shortcuts",
+            Self::About => "settings-about",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => crate::lang::tr("外观", "外觀", "Appearance"),
+            Self::Display => crate::lang::tr("显示", "顯示", "Display"),
+            Self::Data => crate::lang::tr("数据", "資料", "Data"),
+            Self::Updates => crate::lang::tr("更新", "更新", "Updates"),
+            Self::Notes => crate::lang::tr("统计口径", "統計口徑", "Counting"),
+            Self::Shortcuts => crate::lang::tr("快捷键", "快捷鍵", "Shortcuts"),
+            Self::About => crate::lang::tr("关于", "關於", "About"),
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Appearance => "icons/palette.svg",
+            Self::Display => "icons/eye.svg",
+            Self::Data => "icons/hard-drive.svg",
+            Self::Updates => "icons/refresh-cw.svg",
+            Self::Notes => "icons/calculator.svg",
+            Self::Shortcuts => "icons/keyboard.svg",
+            Self::About => "icons/info.svg",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum UpdateState {
+    Idle,
+    Checking,
+    Current,
+    Available(crate::update::Remote),
+    Downloading(crate::update::Remote),
+    Ready {
+        remote: crate::update::Remote,
+        setup: std::path::PathBuf,
+    },
+    Failed(String),
+}
+
 const KINDS: [&str; 7] = ["收入", "支出", "退款", "划转", "待核", "重复", "不计"];
 
 #[derive(Clone, PartialEq)]
@@ -60,11 +133,16 @@ struct Pick {
     names: Vec<String>,
     kind: &'static str,
     by_source: bool,
+    by_party: bool,
 }
 
 impl Pick {
     fn matches(&self, r: &Row) -> bool {
-        r.kind == self.kind && self.names.contains(&group(r, self.by_source))
+        if self.by_party {
+            self.names.contains(&party_name(r))
+        } else {
+            r.kind == self.kind && self.names.contains(&group(r, self.by_source))
+        }
     }
 }
 
@@ -98,6 +176,25 @@ enum Act {
     Appearance(Appearance),
     Language(crate::lang::Lang),
     Pin,
+    Pinned(bool),
+    Font(u8),
+    DefaultYearly(bool),
+    DefaultHeat(&'static str),
+    ExcludeXfer(bool),
+    AutoUpdates(bool),
+    Select(Option<usize>),
+    EditCat(String),
+    EditInclude(bool),
+    RestoreFix,
+    SettingsSection(SettingsSection),
+    CheckUpdates,
+    OpenUpdates,
+    DownloadUpdate,
+    InstallUpdate,
+    OpenRepo,
+    OpenReleases,
+    OpenLicense,
+    Uninstall,
     Dismiss,
 }
 
@@ -156,9 +253,18 @@ pub struct Arvix {
     search: Entity<InputState>,
     query: String,
     search_all: bool,
+    settings_search: Entity<InputState>,
+    settings_q: String,
+    settings_section: SettingsSection,
     appearance: Appearance,
     pal: Pal,
     pinned: bool,
+    font: u8,
+    auto_updates: bool,
+    exclude_xfer: bool,
+    /// Index of the ledger row being corrected, if any.
+    selected: Option<usize>,
+    update: UpdateState,
     notice: Option<Notice>,
     confirm_clear: bool,
     /// Whether settings list the imported files.
@@ -180,6 +286,8 @@ pub struct Arvix {
 impl Arvix {
     pub fn new(initial: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::lang::set(crate::lang::Lang::System);
+        let prefs = crate::store::Prefs::load();
+        theme::set_font(prefs.font);
         let (store, notice) = match Store::open() {
             Ok(s) => (Some(s), None),
             Err(e) => (
@@ -218,8 +326,16 @@ impl Arvix {
                 "Source name, for example China Merchants Bank",
             ))
         });
+        let settings_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::lang::tr(
+                "搜索设置",
+                "搜尋設定",
+                "Search settings",
+            ))
+        });
         let subscriptions = vec![
             cx.subscribe_in(&search, window, Self::on_search),
+            cx.subscribe_in(&settings_search, window, Self::on_settings_search),
             cx.observe_window_appearance(window, |this, window, cx| {
                 if this.appearance == Appearance::System {
                     this.apply_theme(window, cx);
@@ -237,8 +353,12 @@ impl Arvix {
             month: String::new(),
             day: None,
             page: Page::Calendar,
-            heat: "支出",
-            yearly: false,
+            heat: match prefs.heat.as_str() {
+                "收入" => "收入",
+                "总览" => "总览",
+                _ => "支出",
+            },
+            yearly: prefs.yearly,
             month_open: false,
             picker_year: Rc::default(),
             by_source: false,
@@ -249,9 +369,17 @@ impl Arvix {
             search,
             query: String::new(),
             search_all: false,
+            settings_search,
+            settings_q: String::new(),
+            settings_section: SettingsSection::Appearance,
             appearance,
             pal: pal(false),
-            pinned: false,
+            pinned: prefs.pinned,
+            font: prefs.font,
+            auto_updates: prefs.updates,
+            exclude_xfer: prefs.exclude_xfer,
+            selected: None,
+            update: UpdateState::Idle,
             notice,
             confirm_clear: false,
             data_open: false,
@@ -266,9 +394,15 @@ impl Arvix {
             _subscriptions: subscriptions,
         };
         app.apply_theme(window, cx);
+        if app.pinned {
+            chrome::keep_on_top(window, true);
+        }
         app.reload(true);
         if !initial.is_empty() {
             app.import(&initial, cx);
+        }
+        if app.auto_updates {
+            app.check_updates(false, cx);
         }
         app
     }
@@ -276,8 +410,124 @@ impl Arvix {
     fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dark = self.appearance.is_dark(window);
         self.pal = pal(dark);
+        theme::set_font(self.font);
         theme::apply(dark, window, cx);
         cx.notify();
+    }
+
+    fn on_settings_search(
+        &mut self,
+        state: &Entity<InputState>,
+        event: &InputEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(event, InputEvent::Change) {
+            return;
+        }
+        self.settings_q = state.read(cx).value().to_string();
+        cx.notify();
+    }
+
+    fn check_updates(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if matches!(
+            self.update,
+            UpdateState::Checking | UpdateState::Downloading(_)
+        ) {
+            return;
+        }
+        self.update = UpdateState::Checking;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async { crate::update::check() })
+                .await;
+            this.update(cx, |this, cx| {
+                this.update = match result {
+                    Ok(remote)
+                        if crate::update::is_newer(&remote.version, crate::update::current()) =>
+                    {
+                        if manual {
+                            this.notice = Some(Notice {
+                                text: crate::lang::fill(
+                                    crate::lang::tr(
+                                        "发现新版本 v{}",
+                                        "發現新版本 v{}",
+                                        "Version {} is available",
+                                    ),
+                                    &[&remote.version],
+                                ),
+                                error: false,
+                            });
+                        }
+                        if crate::store::installed() && remote.setup.is_some() {
+                            let remote_dl = remote.clone();
+                            this.update = UpdateState::Downloading(remote);
+                            cx.notify();
+                            cx.spawn(async move |this, cx| {
+                                let result = cx
+                                    .background_executor()
+                                    .spawn({
+                                        let remote_dl = remote_dl.clone();
+                                        async move { crate::update::download_setup(&remote_dl) }
+                                    })
+                                    .await;
+                                this.update(cx, |this, cx| {
+                                    this.update = match result {
+                                        Ok(setup) => UpdateState::Ready {
+                                            remote: remote_dl,
+                                            setup,
+                                        },
+                                        Err(err) => UpdateState::Failed(err),
+                                    };
+                                    cx.notify();
+                                })
+                                .ok();
+                            })
+                            .detach();
+                            return;
+                        }
+                        UpdateState::Available(remote)
+                    }
+                    Ok(_) => {
+                        if manual {
+                            this.notice = Some(Notice {
+                                text: crate::lang::fill(
+                                    crate::lang::tr(
+                                        "已是最新版本 v{}",
+                                        "已是最新版本 v{}",
+                                        "Arvix {} is up to date",
+                                    ),
+                                    &[crate::update::current()],
+                                )
+                                .into(),
+                                error: false,
+                            });
+                        }
+                        UpdateState::Current
+                    }
+                    Err(err) => {
+                        if manual {
+                            this.notice = Some(Notice {
+                                text: crate::lang::fill(
+                                    crate::lang::tr(
+                                        "检查更新失败：{}",
+                                        "檢查更新失敗：{}",
+                                        "Could not check for updates: {}",
+                                    ),
+                                    &[&crate::lang::show_error(&err)],
+                                ),
+                                error: true,
+                            });
+                        }
+                        UpdateState::Failed(err)
+                    }
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn on_search(
@@ -312,6 +562,9 @@ impl Arvix {
         let files = self.store.as_ref().map(Store::files).unwrap_or_default();
         let maps = self.store.as_ref().map(Store::maps).unwrap_or_default();
         self.report = ledger::build_with(&files, &maps);
+        if let Some(store) = &self.store {
+            ledger::apply_fixes(&mut self.report.rows, &store.fixes());
+        }
         let rows = &self.report.rows;
         self.months.clear();
         let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
@@ -347,7 +600,9 @@ impl Arvix {
         {
             self.source = None;
         }
-        self.pick = None;
+        if self.selected.is_some_and(|i| i >= self.report.rows.len()) {
+            self.selected = None;
+        }
     }
 
     /// Moves the saved data to `to`.
@@ -439,11 +694,8 @@ impl Arvix {
             }
             Act::Page(page) => {
                 self.page = page;
-                self.kind = None;
-                self.pick = None;
                 self.monthly = page == Page::Trend;
                 self.confirm_clear = false;
-                self.clear_search(window, cx);
             }
             Act::Heat(h) => {
                 self.heat = h;
@@ -465,6 +717,11 @@ impl Arvix {
             Act::Pick(p) => {
                 self.pick = if p == self.pick { None } else { p };
                 self.kind = None;
+                self.selected = None;
+                if self.page == Page::Trend && self.pick.is_some() {
+                    self.page = Page::Ledger;
+                    self.monthly = false;
+                }
             }
             Act::Kind(k) => {
                 self.kind = k;
@@ -583,11 +840,94 @@ impl Arvix {
                         cx,
                     )
                 });
+                self.settings_search.update(cx, |s, cx| {
+                    s.set_placeholder(
+                        crate::lang::tr("搜索设置", "搜尋設定", "Search settings"),
+                        window,
+                        cx,
+                    )
+                });
             }
             Act::Pin => {
                 self.pinned = !self.pinned;
                 chrome::keep_on_top(window, self.pinned);
+                crate::store::save_prefs(|prefs| prefs.pinned = self.pinned);
             }
+            Act::Pinned(on) => {
+                self.pinned = on;
+                chrome::keep_on_top(window, self.pinned);
+                crate::store::save_prefs(|prefs| prefs.pinned = on);
+            }
+            Act::Font(size) => {
+                self.font = size.clamp(12, 16);
+                crate::store::save_prefs(|prefs| prefs.font = self.font);
+                self.apply_theme(window, cx);
+            }
+            Act::DefaultYearly(yearly) => {
+                self.yearly = yearly;
+                self.day = None;
+                crate::store::save_prefs(|prefs| prefs.yearly = yearly);
+            }
+            Act::DefaultHeat(heat) => {
+                self.heat = heat;
+                crate::store::save_prefs(|prefs| prefs.heat = heat.to_owned());
+            }
+            Act::ExcludeXfer(on) => {
+                self.exclude_xfer = on;
+                crate::store::save_prefs(|prefs| prefs.exclude_xfer = on);
+            }
+            Act::Select(i) => self.selected = i,
+            Act::EditCat(cat) => self.save_edit(Some(cat), None),
+            Act::EditInclude(on) => self.save_edit(None, Some(on)),
+            Act::RestoreFix => self.restore_edit(),
+            Act::AutoUpdates(on) => {
+                self.auto_updates = on;
+                crate::store::save_prefs(|prefs| prefs.updates = on);
+            }
+            Act::SettingsSection(section) => {
+                self.settings_section = section;
+                self.settings_q.clear();
+                self.settings_search
+                    .update(cx, |s, cx| s.set_value("", window, cx));
+            }
+            Act::CheckUpdates => self.check_updates(true, cx),
+            Act::OpenUpdates => {
+                self.page = Page::Settings;
+                self.settings_section = SettingsSection::Updates;
+                self.settings_q.clear();
+                self.settings_search
+                    .update(cx, |s, cx| s.set_value("", window, cx));
+            }
+            Act::DownloadUpdate => {
+                if let UpdateState::Available(remote) = &self.update {
+                    cx.open_url(remote.download_url(crate::store::installed()));
+                }
+            }
+            Act::InstallUpdate => {
+                if let UpdateState::Ready { setup, .. } = &self.update {
+                    match crate::update::launch_setup(setup) {
+                        Ok(()) => cx.quit(),
+                        Err(err) => {
+                            self.notice = Some(Notice {
+                                text: crate::lang::show_error(&err),
+                                error: true,
+                            });
+                        }
+                    }
+                }
+            }
+            Act::OpenRepo => cx.open_url(crate::update::REPO),
+            Act::OpenReleases => cx.open_url(crate::update::RELEASES),
+            Act::OpenLicense => cx.open_url("https://github.com/CloverCLC/Arvix/blob/main/LICENSE"),
+            Act::Uninstall => match crate::update::launch_uninstaller() {
+                Ok(()) => cx.quit(),
+                Err(err) => {
+                    self.notice = Some(Notice {
+                        text: crate::lang::show_error(&err),
+                        error: true,
+                    });
+                }
+            },
             Act::Dismiss => self.notice = None,
             Act::GuessCancel => self.pending.clear(),
             Act::GuessCol(field) => self.cycle_guess(field),
@@ -598,6 +938,84 @@ impl Arvix {
 
     fn src_ok(&self, r: &Row) -> bool {
         self.source.as_deref().is_none_or(|s| r.src == s)
+    }
+
+    /// Rows that feed metrics, heatmap, bars, composition and merchant totals.
+    fn analysis_ok(&self, r: &Row) -> bool {
+        self.src_ok(r)
+            && format::in_scope(r, self.exclude_xfer)
+            && self.pick.as_ref().is_none_or(|p| p.matches(r))
+    }
+
+    fn save_edit(&mut self, cat: Option<String>, include: Option<bool>) {
+        let Some(i) = self.selected else { return };
+        let Some(row) = self.report.rows.get(i) else {
+            return;
+        };
+        let Some((src, key)) = row.edit_id() else {
+            self.notice = Some(Notice {
+                text: crate::lang::tr(
+                    "这笔流水没有稳定键，不能保存修正",
+                    "這筆流水沒有穩定鍵，不能儲存修正",
+                    "This row has no stable key, so the correction cannot be saved",
+                )
+                .into(),
+                error: true,
+            });
+            return;
+        };
+        let src = src.to_owned();
+        let key = key.to_owned();
+        let Some(store) = &self.store else { return };
+        let mut fix = store
+            .fixes()
+            .get(&(src.clone(), key.clone()))
+            .cloned()
+            .unwrap_or_default();
+        if let Some(cat) = cat {
+            fix.cat = Some(cat);
+        }
+        if let Some(include) = include {
+            fix.include = Some(include);
+        }
+        self.notice = Some(match store.save_fix(&src, &key, fix) {
+            Ok(()) => Notice {
+                text: crate::lang::tr(
+                    "修正已保存，重新打开后仍会沿用",
+                    "修正已儲存，重新開啟後仍會沿用",
+                    "Correction saved. It will still apply after reload.",
+                )
+                .into(),
+                error: false,
+            },
+            Err(e) => Notice {
+                text: crate::lang::fill(
+                    crate::lang::tr(
+                        "保存修正失败：{}",
+                        "儲存修正失敗：{}",
+                        "Could not save the correction: {}",
+                    ),
+                    &[&crate::lang::show_error(&format!("{e:#}"))],
+                ),
+                error: true,
+            },
+        });
+        self.reload(false);
+    }
+
+    fn restore_edit(&mut self) {
+        let Some(i) = self.selected else { return };
+        let Some(row) = self.report.rows.get(i) else {
+            return;
+        };
+        let Some((src, key)) = row.edit_id() else {
+            return;
+        };
+        let src = src.to_owned();
+        let key = key.to_owned();
+        let Some(store) = &self.store else { return };
+        let _ = store.save_fix(&src, &key, ledger::Fix::default());
+        self.reload(false);
     }
 
     fn compute(&self) -> View {
@@ -635,7 +1053,7 @@ impl Arvix {
         let period = self.period();
         let scope = self.day.as_deref().unwrap_or(period);
         for (i, r) in rows.iter().enumerate() {
-            if !r.time.starts_with(period) || !self.src_ok(r) {
+            if !r.time.starts_with(period) || !self.analysis_ok(r) {
                 continue;
             }
             if let (Ok(m), Ok(d)) = (r.time[5..7].parse::<u32>(), r.time[8..10].parse::<u32>())
@@ -679,15 +1097,107 @@ impl Arvix {
         }
     }
 
+    fn period_sum(&self, period: &str) -> Sum {
+        let mut sum = Sum::default();
+        for r in &self.report.rows {
+            if r.time.starts_with(period) && self.analysis_ok(r) {
+                sum.add(r);
+            }
+        }
+        sum
+    }
+
+    fn pending_totals(&self) -> (i64, i64, i64) {
+        let mut pending = 0;
+        let mut xfer = 0;
+        let mut dup = 0;
+        for r in &self.report.rows {
+            if !self.src_ok(r) {
+                continue;
+            }
+            match r.kind {
+                "待核" => pending += r.amount,
+                "划转" => xfer += r.amount,
+                "重复" => dup += r.amount,
+                _ => {}
+            }
+        }
+        (pending, xfer, dup)
+    }
+
+    /// Short leftover note for calendar, trends and the transaction list.
+    fn scope_hint(&self, v: &View) -> Option<gpui::AnyElement> {
+        let p = self.pal;
+        let mut parts: Vec<String> = vec![];
+        if v.sum.pending > 0 || v.sum.xfer > 0 || v.sum.dup > 0 {
+            parts.push(
+                crate::lang::tr(
+                    "待核、划转和银行配对未计入合计，金额见待核对与底部状态栏",
+                    "待核、劃轉和銀行配對未計入合計，金額見待核對與底部狀態列",
+                    "Unmatched, transfers and bank matches are left out. Amounts are on Unmatched and the status bar.",
+                )
+                .into(),
+            );
+        }
+        if self.exclude_xfer {
+            parts.push(
+                crate::lang::tr(
+                    "已排除转账红包",
+                    "已排除轉帳紅包",
+                    "Transfers and red packets excluded",
+                )
+                .into(),
+            );
+        }
+        if let Some(pick) = &self.pick {
+            parts.push(crate::lang::fill(
+                crate::lang::tr("当前筛选：{}", "目前篩選：{}", "Filtered: {}"),
+                &[&crate::lang::group_label(
+                    &pick.name,
+                    pick.by_source && !pick.by_party,
+                )],
+            ));
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(widgets::muted(&p, parts.join("  ·  "), 12.5).into_any_element())
+        }
+    }
+
+    /// Detailed leftover amounts for the unmatched page.
+    fn pending_notes(&self) -> impl gpui::IntoElement {
+        let p = self.pal;
+        let (pending, xfer, dup) = self.pending_totals();
+        let mut parts = vec![crate::lang::fill(
+            crate::lang::tr(
+                "未计入：待核 {} 元 · 划转 {} 元 · 银行配对 {} 元",
+                "未計入：待核 {} 元 · 劃轉 {} 元 · 銀行配對 {} 元",
+                "Left out: unmatched {} · transfers {} · bank matches {}",
+            ),
+            &[
+                &format::money(pending),
+                &format::money(xfer),
+                &format::money(dup),
+            ],
+        )];
+        if self.exclude_xfer {
+            parts.push(
+                crate::lang::tr(
+                    "已排除转账红包",
+                    "已排除轉帳紅包",
+                    "Transfers and red packets excluded",
+                )
+                .into(),
+            );
+        }
+        widgets::muted(&p, parts.join("  ·  "), 12.5)
+    }
+
     /// The page under the page bar.
     fn body(&mut self, tx: &Tx, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         if self.page == Page::Settings {
-            return div()
-                .id("settings-scroll")
-                .size_full()
-                .overflow_y_scrollbar()
-                .child(self.settings(tx, cx))
-                .into_any_element();
+            return self.settings(tx, window, cx).into_any_element();
         }
         if self.report.rows.is_empty() {
             return self.empty(tx).into_any_element();
@@ -712,6 +1222,7 @@ impl Arvix {
                             .gap(gap)
                             .pb(px(4.))
                             .child(self.metrics(&v))
+                            .when_some(self.scope_hint(&v), |d, n| d.child(n))
                             .child(
                                 div()
                                     .flex()
@@ -740,53 +1251,36 @@ impl Arvix {
                     )
                     .into_any_element()
             }
-            Page::Trend => {
-                let side = (total * 0.36).clamp(320., 460.);
-                div()
-                    .id("trend-scroll")
-                    .size_full()
-                    .overflow_y_scrollbar()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(gap)
-                            .pb(px(4.))
-                            .child(self.metrics(&v))
-                            .child(self.bars(&v, 300., total, tx))
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap(gap)
-                                    .items_start()
-                                    .child(
-                                        widgets::card(&self.pal)
-                                            .w(px(side))
-                                            .flex_shrink_0()
-                                            .child(self.pie(&v, tx, cx)),
-                                    )
-                                    .child(
-                                        widgets::card(&self.pal)
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(self.year_table(tx)),
-                                    ),
-                            ),
-                    )
-                    .into_any_element()
-            }
+            Page::Trend => div()
+                .id("trend-scroll")
+                .size_full()
+                .overflow_y_scrollbar()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(gap)
+                        .pb(px(4.))
+                        .child(self.period_compare())
+                        .when_some(self.scope_hint(&v), |d, n| d.child(n))
+                        .child(self.bars(&v, 300., total, tx))
+                        .child(widgets::card(&self.pal).child(self.year_table(tx))),
+                )
+                .into_any_element(),
             Page::Ledger => div()
                 .size_full()
                 .flex()
                 .flex_col()
                 .gap(gap)
-                .child(self.metrics(&v))
+                .when_some(self.scope_hint(&v), |d, n| d.child(n))
                 .child(self.ledger(&v, None, tx, cx))
                 .into_any_element(),
             _ => div()
                 .size_full()
                 .flex()
                 .flex_col()
+                .gap(gap)
+                .child(self.pending_notes())
                 .child(self.ledger(&v, None, tx, cx))
                 .into_any_element(),
         }
@@ -815,9 +1309,11 @@ impl Render for Arvix {
             .bg(p.bg)
             .text_color(p.ink)
             .font_family(theme::sans())
-            .text_size(px(13.))
+            .text_size(px(theme::font()))
             .on_action(cx.listener(|this, _: &Find, window, cx| {
-                if !this.report.rows.is_empty() {
+                if this.page == Page::Settings {
+                    this.settings_search.update(cx, |s, cx| s.focus(window, cx));
+                } else if !this.report.rows.is_empty() {
                     this.search.update(cx, |s, cx| s.focus(window, cx));
                 }
             }))
@@ -854,7 +1350,7 @@ impl Render for Arvix {
                     .when_some(self.notice_bar(&tx), |d, n| d.child(n))
                     .child(div().flex_1().min_h_0().child(body)),
             )
-            .child(self.status());
+            .child(self.status(&tx));
         if let Some(panel) = self.guess_panel(&tx, cx) {
             root = root.child(panel);
         }

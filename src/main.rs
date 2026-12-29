@@ -6,6 +6,7 @@ mod lang;
 mod ledger;
 mod store;
 mod ui;
+mod update;
 
 use gpui::{
     AppContext, Application, AssetSource, SharedString, TitlebarOptions, WindowBounds,
@@ -14,7 +15,7 @@ use gpui::{
 use gpui_component::{Root, TitleBar};
 use std::{borrow::Cow, env, path::PathBuf, rc::Rc};
 
-gpui_kit_assets::icon_assets!(ExtraIcons, [Pin, PinOff]);
+gpui_kit_assets::icon_assets!(ExtraIcons, [Calculator, Keyboard, Pin, PinOff]);
 
 /// The component bundle plus the icons it leaves out.
 struct AppAssets;

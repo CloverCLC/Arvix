@@ -83,7 +83,7 @@ pub fn button(
         .border_color(if primary { p.accent } else { p.line })
         .bg(bg)
         .text_color(fg)
-        .text_size(px(13.))
+        .text_size(px(super::theme::font()))
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .active(|s| s.opacity(0.85))

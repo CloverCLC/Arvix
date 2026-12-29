@@ -1,8 +1,10 @@
 //! Statements: rows, known and guessed layouts, classification and bank matching.
 
+pub(crate) mod fix;
 pub(crate) mod guess;
 mod parse;
 
+pub(crate) use fix::{Fix, Fixes};
 pub(crate) use guess::Map;
 pub(crate) use parse::{decode, parse, parse_cents};
 pub use parse::{parse_any, unknown_format};
@@ -52,6 +54,9 @@ pub struct Row {
     pub(crate) holder: String,
     pub(crate) balance: Option<i64>,
     pub(crate) fee: i64,
+    /// User overlay: `Some(true)` counts the row, `Some(false)` leaves it out.
+    /// `None` keeps the classification rules.
+    pub include: Option<bool>,
 }
 
 impl Row {
@@ -59,11 +64,33 @@ impl Row {
         self.card = card;
         self.holder = holder;
         self.balance = balance;
-        self.key = format!(
-            "{}:{}:{}:{}:{}",
-            self.src, self.time, self.amount, self.party, self.line
-        );
     }
+
+    /// Stable identity used to remember a user correction. Empty keys cannot be edited.
+    pub(crate) fn edit_id(&self) -> Option<(&str, &str)> {
+        if self.key.is_empty() {
+            None
+        } else {
+            Some((self.src.as_str(), self.key.as_str()))
+        }
+    }
+
+    /// Whether this row is added to income, expense or refund totals.
+    pub fn counted(&self) -> bool {
+        self.include
+            .unwrap_or_else(|| matches!(self.kind, "收入" | "支出" | "退款"))
+    }
+}
+
+/// Ordinary transfers and red packets, kept in the default totals.
+pub fn is_xfer_gift(r: &Row) -> bool {
+    let cat = r.cat.as_str();
+    cat == "转账红包" || cat.contains("红包") || (cat.contains("转账") && !cat.contains("退款"))
+}
+
+/// Apply saved corrections after classification. Missing keys are ignored.
+pub fn apply_fixes(rows: &mut [Row], fixes: &Fixes) {
+    fix::apply(rows, fixes);
 }
 
 fn any(s: &str, keys: &[&str]) -> bool {
@@ -325,12 +352,65 @@ fn reconcile(rows: &mut [Row]) {
             rows[i].kind = "待核";
         }
     }
-    for r in rows {
+    for r in rows.iter_mut() {
         let group = category(r);
         if group != r.cat && r.desc.is_empty() {
             r.desc = r.cat.clone()
         }
         r.cat = group;
+    }
+    restore_refund_cats(rows);
+}
+
+/// Refunds that can be tied to an earlier expense take that expense's category.
+/// Unmatched refunds stay in `退款退回` so they still appear in category analysis.
+fn restore_refund_cats(rows: &mut [Row]) {
+    let mut ali = HashMap::new();
+    for r in rows.iter() {
+        if r.src == ALI && r.kind == "支出" && !r.key.is_empty() && !r.key.contains('_') {
+            ali.insert(r.key.clone(), r.cat.clone());
+        }
+    }
+    let mut used = HashSet::new();
+    for i in 0..rows.len() {
+        if rows[i].kind != "退款" {
+            continue;
+        }
+        if rows[i].src == ALI
+            && let Some((orig, _)) = rows[i].key.split_once('_')
+            && let Some(cat) = ali.get(orig)
+        {
+            rows[i].cat = cat.clone();
+            if let Some(j) = rows.iter().position(|r| r.src == ALI && r.key == orig) {
+                used.insert(j);
+            }
+            continue;
+        }
+        let party = rows[i].party.as_str();
+        if party.is_empty() || party == "/" {
+            continue;
+        }
+        let src = rows[i].src.clone();
+        let amount = rows[i].amount;
+        let time = rows[i].time.clone();
+        let found: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(j, r)| {
+                !used.contains(j)
+                    && r.src == src
+                    && r.kind == "支出"
+                    && r.amount == amount
+                    && r.party == party
+                    && r.time <= time
+            })
+            .map(|(j, _)| j)
+            .collect();
+        if found.len() == 1 {
+            let j = found[0];
+            used.insert(j);
+            rows[i].cat = rows[j].cat.clone();
+        }
     }
 }
 
@@ -443,5 +523,60 @@ mod tests {
         assert_eq!(rows[0].kind, "支出");
         assert_eq!(rows[1].kind, "重复");
         assert_eq!(rows[2].kind, "支出");
+    }
+
+    #[test]
+    fn alipay_refund_restores_the_original_category() {
+        let mut payment = row(ALI, "支出", 1299);
+        payment.key = "p1".into();
+        payment.cat = "餐饮美食".into();
+        payment.party = "食堂".into();
+        let mut refund = row(ALI, "不计收支", 1299);
+        refund.key = "p1_1".into();
+        refund.status = "退款成功".into();
+        refund.cat = "餐饮美食".into();
+        refund.party = "食堂".into();
+        refund.time = "2026-12-04 01:15:00".into();
+        let mut orphan = row(ALI, "不计收支", 500);
+        orphan.key = "missing_1".into();
+        orphan.status = "退款成功".into();
+        orphan.cat = "交通出行".into();
+        orphan.party = "地铁".into();
+        orphan.time = "2026-12-05 08:00:00".into();
+        let mut rows = [payment, refund, orphan];
+        reconcile(&mut rows);
+        assert_eq!(rows[1].kind, "退款");
+        assert_eq!(rows[1].cat, "餐饮美食");
+        assert_eq!(rows[2].kind, "退款");
+        assert_eq!(rows[2].cat, "退款退回");
+    }
+
+    #[test]
+    fn wechat_refund_keeps_a_visible_category() {
+        let mut payment = row(WX, "支出", 1800);
+        payment.key = "wx1".into();
+        payment.party = "便利店".into();
+        payment.cat = "商户消费".into();
+        payment.desc = "便利店".into();
+        let mut refund = row(WX, "收入", 1800);
+        refund.key = "wx2".into();
+        refund.party = "便利店".into();
+        refund.cat = "商户消费-退款".into();
+        refund.time = "2026-12-04 09:00:00".into();
+        let mut rows = [payment, refund];
+        reconcile(&mut rows);
+        assert_eq!(rows[0].cat, "日用百货");
+        assert_eq!(rows[1].kind, "退款");
+        assert_eq!(rows[1].cat, "日用百货");
+    }
+
+    #[test]
+    fn transfer_gifts_are_recognized_for_the_scope_switch() {
+        let mut gift = row(WX, "支出", 100);
+        gift.cat = "转账红包".into();
+        assert!(is_xfer_gift(&gift));
+        let mut meal = row(WX, "支出", 100);
+        meal.cat = "餐饮美食".into();
+        assert!(!is_xfer_gift(&meal));
     }
 }

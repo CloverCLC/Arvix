@@ -11,7 +11,7 @@ use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::scroll::ScrollableElement;
 use std::{ops::Range, rc::Rc};
 
-use super::format::{Sum, label, money};
+use super::format::{Sum, expense_money, label, money};
 use super::theme::Pal;
 use super::widgets::{button, card, clip, link, muted, tip, title};
 use super::{Act, Arvix, KINDS, Page, Tx, View};
@@ -94,8 +94,12 @@ impl Arvix {
             .collect();
         list.reverse();
         let mut sum = Sum::default();
+        let mut pending_amount = 0i64;
         for &i in &list {
             sum.add(&rows[i]);
+            if rows[i].kind == "待核" {
+                pending_amount += rows[i].amount;
+            }
         }
         let count = list.len();
         self.list = Rc::new(list);
@@ -186,11 +190,11 @@ impl Arvix {
         let summary = if pending {
             crate::lang::fill(
                 crate::lang::tr(
-                    "{} 条银行记录在平台账期内未找到同日同额的对应流水，暂不计入收支，不代表资金损失。点击日期可查看当天所有来源。",
-                    "{} 條銀行記錄在平台帳期內未找到同日同額的對應流水，暫不計入收支，不代表資金損失。點擊日期可查看當天所有來源。",
-                    "{} bank rows have no matching platform record on the same day and amount. They are left out of totals. Click a date to see every source that day.",
+                    "{} 条银行记录，合计 {} 元，在平台账期内未找到同日同额的对应流水，暂不计入收支，不代表资金损失。点击日期可查看当天所有来源。",
+                    "{} 條銀行記錄，合計 {} 元，在平台帳期內未找到同日同額的對應流水，暫不計入收支，不代表資金損失。點擊日期可查看當天所有來源。",
+                    "{} bank rows totaling {} have no matching platform record on the same day and amount. They are left out of totals. Click a date to see every source that day.",
                 ),
-                &[&count.to_string()],
+                &[&count.to_string(), &money(pending_amount)],
             )
         } else {
             crate::lang::fill(
@@ -202,7 +206,7 @@ impl Arvix {
                 &[
                     &count.to_string(),
                     &money(sum.inc),
-                    &money(sum.out),
+                    &expense_money(sum.out),
                     &money(sum.back),
                     &money(sum.net()),
                 ],
@@ -305,7 +309,125 @@ impl Arvix {
                     }),
             )
             .child(header)
+            .when(!pending, |d| d.child(self.edit_bar(tx)))
             .child(body)
+    }
+
+    fn edit_bar(&self, tx: &Tx) -> Div {
+        let p = self.pal;
+        let Some(idx) = self.selected else {
+            return muted(
+                &p,
+                crate::lang::tr(
+                    "点选一笔流水后，可以改分类或是否计入汇总。修正保存在本机，重新打开后仍会沿用。",
+                    "點選一筆流水後，可以改分類或是否計入彙總。修正保存在本機，重新開啟後仍會沿用。",
+                    "Select a row to change its category or whether it counts. Corrections stay on this computer.",
+                ),
+                12.5,
+            );
+        };
+        let Some(row) = self.report.rows.get(idx) else {
+            return div();
+        };
+        if row.edit_id().is_none() {
+            return muted(
+                &p,
+                crate::lang::tr(
+                    "这笔流水没有稳定键，不能保存修正。",
+                    "這筆流水沒有穩定鍵，不能儲存修正。",
+                    "This row has no stable key, so it cannot be corrected.",
+                ),
+                12.5,
+            );
+        }
+        let mut cats: Vec<String> = [
+            "餐饮美食",
+            "交通出行",
+            "日用百货",
+            "住房租赁",
+            "医疗健康",
+            "教育培训",
+            "文化休闲",
+            "转账红包",
+            "退款退回",
+            "未分类",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        for r in &self.report.rows {
+            if !r.cat.is_empty() && !cats.iter().any(|c| c == &r.cat) {
+                cats.push(r.cat.clone());
+            }
+        }
+        let current = row.cat.clone();
+        let counted = row.counted();
+        let cat_tx = tx.clone();
+        let include_tx = tx.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(muted(
+                &p,
+                crate::lang::fill(
+                    crate::lang::tr("正在修正：{}", "正在修正：{}", "Editing {}"),
+                    &[&format!(
+                        "{} {}",
+                        &row.time[..10.min(row.time.len())],
+                        if row.party.is_empty() {
+                            &row.cat
+                        } else {
+                            &row.party
+                        }
+                    )],
+                ),
+                12.5,
+            ))
+            .child(
+                div().occlude().child(
+                    Button::new("edit-cat")
+                        .outline()
+                        .label(crate::lang::cat_label(&current).to_owned())
+                        .dropdown_caret(true)
+                        .dropdown_menu(move |mut menu, _, _| {
+                            for cat in &cats {
+                                let tx = cat_tx.clone();
+                                let name = cat.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(crate::lang::cat_label(cat).to_owned())
+                                        .checked(cat == &current)
+                                        .on_click(move |_, window, cx| {
+                                            tx.send(Act::EditCat(name.clone()), window, cx)
+                                        }),
+                                );
+                            }
+                            menu
+                        }),
+                ),
+            )
+            .child(
+                button(
+                    "edit-include",
+                    &p,
+                    if counted {
+                        crate::lang::tr("不计入汇总", "不計入彙總", "Leave out of totals")
+                    } else {
+                        crate::lang::tr("计入汇总", "計入彙總", "Count in totals")
+                    },
+                    false,
+                )
+                .on_click(include_tx.click(Act::EditInclude(!counted))),
+            )
+            .child(
+                button(
+                    "edit-restore",
+                    &p,
+                    crate::lang::tr("恢复规则结果", "恢復規則結果", "Restore rules"),
+                    false,
+                )
+                .on_click(tx.click(Act::RestoreFix)),
+            )
     }
 
     fn ledger_row(&self, idx: usize, tx: &Tx) -> Stateful<Div> {
@@ -409,7 +531,10 @@ impl Arvix {
         .h(px(ROW_H))
         .border_b_1()
         .border_color(p.line)
+        .when(self.selected == Some(idx), |d| d.bg(p.hover))
         .hover(move |s| s.bg(p.hover.opacity(0.7)))
+        .cursor_pointer()
+        .on_click(tx.click(Act::Select(Some(idx))))
         .tooltip(tip(hint))
     }
 }
