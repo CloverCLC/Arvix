@@ -367,17 +367,6 @@ impl Arvix {
                                     .text_size(px(13.))
                                     .child(key[8..].trim_start_matches('0').to_owned()),
                             )
-                            .when(s.n > 0, |d| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .top(px(7.))
-                                        .right(px(7.))
-                                        .size(px(5.))
-                                        .rounded_full()
-                                        .bg(color),
-                                )
-                            })
                             .when(val > 0, |d| {
                                 d.child(
                                     div()
