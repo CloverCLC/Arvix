@@ -162,9 +162,9 @@ impl Arvix {
         };
         let pin = caption("pin")
             .tooltip(tip(if self.pinned {
-                "取消置顶"
+                crate::lang::tr("取消置顶", "取消置頂", "Unpin")
             } else {
-                "置顶显示"
+                crate::lang::tr("置顶显示", "置頂顯示", "Keep on top")
             }))
             .on_click(tx.click(Act::Pin))
             .child(
@@ -270,7 +270,14 @@ impl Arvix {
         let p = self.pal;
         let has_data = !self.report.rows.is_empty();
         let pending = self.report.rows.iter().filter(|r| r.kind == "待核").count();
-        let tabs = PAGES.iter().map(|&(page, name)| {
+        let tabs = PAGES.iter().map(|&(page, _)| {
+            let name = crate::lang::page_name(match page {
+                Page::Calendar => "calendar",
+                Page::Ledger => "ledger",
+                Page::Trend => "trend",
+                Page::Pending => "pending",
+                Page::Settings => "settings",
+            });
             let sel = self.page == page;
             div()
                 .id(name)
@@ -340,9 +347,9 @@ impl Arvix {
                             "whole-month",
                             &p,
                             if self.yearly {
-                                "返回全年"
+                                crate::lang::tr("返回全年", "返回全年", "Back to year")
                             } else {
-                                "返回整月"
+                                crate::lang::tr("返回整月", "返回整月", "Back to month")
                             },
                         )
                         .mr(px(6.))
@@ -363,8 +370,16 @@ impl Arvix {
                         div().occlude().child(
                             ButtonGroup::new("period")
                                 .outline()
-                                .child(period("by-month", "按月", !self.yearly))
-                                .child(period("by-year", "按年", self.yearly))
+                                .child(period(
+                                    "by-month",
+                                    crate::lang::tr("按月", "按月", "Month"),
+                                    !self.yearly,
+                                ))
+                                .child(period(
+                                    "by-year",
+                                    crate::lang::tr("按年", "按年", "Year"),
+                                    self.yearly,
+                                ))
                                 .on_click(move |clicks, window, cx| {
                                     period_tx.send(Act::Yearly(clicks.contains(&1)), window, cx)
                                 }),
@@ -380,9 +395,13 @@ impl Arvix {
                 Button::new("import")
                     .primary()
                     .icon(icon("icons/plus.svg"))
-                    .child(bar_text("导入账单"))
+                    .child(bar_text(crate::lang::tr("导入账单", "匯入帳單", "Import")))
                     .h(px(BAR_H))
-                    .tooltip("选择账单文件（Ctrl+O），也可以直接拖进窗口")
+                    .tooltip(crate::lang::tr(
+                        "选择账单文件（Ctrl+O），也可以直接拖进窗口",
+                        "選擇帳單檔案（Ctrl+O），也可以直接拖進視窗",
+                        "Choose statement files (Ctrl+O), or drop them on the window",
+                    ))
                     .on_click(tx.click(Act::Import)),
             ),
         );
@@ -447,9 +466,9 @@ impl Arvix {
         let year = self.picker_year.clone();
         let (pick_tx, open_tx) = (tx.clone(), tx.clone());
         let label = if yearly {
-            format!("{this_year}年")
+            crate::lang::year_text(&this_year.to_string())
         } else {
-            format!("{}年{}月", &self.month[..4], &self.month[5..])
+            crate::lang::year_month_text(&self.month)
         };
         let popover = Popover::new("month-popover")
             .open(self.month_open)
@@ -476,7 +495,7 @@ impl Arvix {
                         let target = month_in_year(&months, y, &current);
                         let tx = pick_tx.clone();
                         let b = Button::new(("pick-year", y as usize))
-                            .child(bar_text(format!("{y}年")))
+                            .child(bar_text(crate::lang::year_text(&y.to_string())))
                             .w_full();
                         let b = if y == this_year {
                             b.primary()
@@ -515,7 +534,7 @@ impl Arvix {
                     let has = months.contains(&key);
                     let tx = pick_tx.clone();
                     let b = Button::new(("pick-month", m as usize))
-                        .child(bar_text(format!("{m}月")))
+                        .child(bar_text(crate::lang::month_text(m)))
                         .w_full();
                     let b = if key == current {
                         b.primary()
@@ -550,7 +569,7 @@ impl Arvix {
                                     .justify_center()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("{y}年")),
+                                    .child(crate::lang::year_text(&y.to_string())),
                             )
                             .child(shift(
                                 "next-year",
@@ -569,14 +588,22 @@ impl Arvix {
                 "prev-month",
                 "icons/chevron-left.svg",
                 prev,
-                if yearly { "上一年" } else { "上个月" },
+                if yearly {
+                    crate::lang::tr("上一年", "上一年", "Previous year")
+                } else {
+                    crate::lang::tr("上个月", "上個月", "Previous month")
+                },
             ))
             .child(div().occlude().child(popover))
             .child(step(
                 "next-month",
                 "icons/chevron-right.svg",
                 next,
-                if yearly { "下一年" } else { "下个月" },
+                if yearly {
+                    crate::lang::tr("下一年", "下一年", "Next year")
+                } else {
+                    crate::lang::tr("下个月", "下個月", "Next month")
+                },
             ))
     }
 
@@ -603,14 +630,18 @@ impl Arvix {
             Button::new("source")
                 .outline()
                 .child(bar_text(
-                    current.clone().unwrap_or_else(|| "所有来源".into()),
+                    current
+                        .as_deref()
+                        .map(crate::lang::src_label)
+                        .unwrap_or(crate::lang::tr("所有来源", "所有來源", "All sources"))
+                        .to_owned(),
                 ))
                 .h(px(BAR_H))
                 .dropdown_caret(true)
                 .dropdown_menu(move |mut menu, _, _| {
                     let all = tx.clone();
                     menu = menu.item(
-                        PopupMenuItem::new("所有来源")
+                        PopupMenuItem::new(crate::lang::tr("所有来源", "所有來源", "All sources"))
                             .checked(current.is_none())
                             .on_click(move |_, window, cx| all.send(Act::Source(None), window, cx)),
                     );
@@ -618,7 +649,7 @@ impl Arvix {
                         let tx = tx.clone();
                         let name = s.clone();
                         menu = menu.item(
-                            PopupMenuItem::new(s.clone())
+                            PopupMenuItem::new(crate::lang::src_label(s).to_owned())
                                 .checked(current.as_deref() == Some(s.as_str()))
                                 .on_click(move |_, window, cx| {
                                     tx.send(Act::Source(Some(name.clone())), window, cx)
@@ -657,7 +688,14 @@ impl Arvix {
                         .text_color(color)
                         .child(n.text.clone()),
                 )
-                .child(link("dismiss", &p, "知道了").on_click(tx.click(Act::Dismiss))),
+                .child(
+                    link(
+                        "dismiss",
+                        &p,
+                        crate::lang::tr("知道了", "知道了", "Dismiss"),
+                    )
+                    .on_click(tx.click(Act::Dismiss)),
+                ),
         )
     }
 
@@ -665,16 +703,35 @@ impl Arvix {
         let p = self.pal;
         let rep = &self.report;
         let text = if rep.rows.is_empty() {
-            "尚未导入数据 · 仅在本机处理 · 人民币".to_owned()
+            crate::lang::tr(
+                "尚未导入数据 · 仅在本机处理 · 人民币",
+                "尚未匯入資料 · 僅在本機處理 · 人民幣",
+                "No statements yet · Processed locally · CNY",
+            )
+            .to_owned()
         } else {
-            format!(
-                "{} 至 {}  /  {} 条流水 · {} 份账单 · {} 条银行配对 · {} 条银行待核 · 数据仅保存在本机",
-                self.start,
-                self.end,
-                rep.rows.len(),
-                rep.files.len(),
-                rep.rows.iter().filter(|r| r.kind == "重复").count(),
-                rep.rows.iter().filter(|r| r.kind == "待核").count()
+            crate::lang::fill(
+                crate::lang::tr(
+                    "{} 至 {}  /  {} 条流水 · {} 份账单 · {} 条银行配对 · {} 条银行待核 · 数据仅保存在本机",
+                    "{} 至 {}  /  {} 條流水 · {} 份帳單 · {} 條銀行配對 · {} 條銀行待核 · 資料僅保存在本機",
+                    "{} to {}  /  {} transactions · {} files · {} bank matches · {} unmatched bank rows · Stored locally",
+                ),
+                &[
+                    &self.start,
+                    &self.end,
+                    &rep.rows.len().to_string(),
+                    &rep.files.len().to_string(),
+                    &rep.rows
+                        .iter()
+                        .filter(|r| r.kind == "重复")
+                        .count()
+                        .to_string(),
+                    &rep.rows
+                        .iter()
+                        .filter(|r| r.kind == "待核")
+                        .count()
+                        .to_string(),
+                ],
             )
         };
         div()

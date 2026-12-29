@@ -52,7 +52,11 @@ impl Arvix {
         if ready.is_empty() {
             if !rejected.is_empty() {
                 self.notice = Some(Notice {
-                    text: rejected.join("；"),
+                    text: rejected
+                        .iter()
+                        .map(|msg| crate::lang::show_error(msg))
+                        .collect::<Vec<_>>()
+                        .join(crate::lang::tr("；", "；", "; ")),
                     error: true,
                 });
             }
@@ -64,20 +68,39 @@ impl Arvix {
         r.failed.extend(rejected);
         let mut parts = vec![];
         if !r.added.is_empty() {
-            parts.push(format!("新增 {} 份账单", r.added.len()));
+            parts.push(crate::lang::fill(
+                crate::lang::tr("新增 {} 份账单", "新增 {} 份帳單", "Added {} statements"),
+                &[&r.added.len().to_string()],
+            ));
         }
         if !r.existing.is_empty() {
-            parts.push(format!("{} 份之前已导入，已跳过", r.existing.len()));
+            parts.push(crate::lang::fill(
+                crate::lang::tr(
+                    "{} 份之前已导入，已跳过",
+                    "{} 份之前已匯入，已跳過",
+                    "{} already imported and skipped",
+                ),
+                &[&r.existing.len().to_string()],
+            ));
         }
         if !r.failed.is_empty() {
-            parts.push(format!(
-                "{} 份无法导入：{}",
-                r.failed.len(),
-                r.failed.join("；")
+            let failed = r
+                .failed
+                .iter()
+                .map(|msg| crate::lang::show_error(msg))
+                .collect::<Vec<_>>()
+                .join(crate::lang::tr("；", "；", "; "));
+            parts.push(crate::lang::fill(
+                crate::lang::tr(
+                    "{} 份无法导入：{}",
+                    "{} 份無法匯入：{}",
+                    "{} could not be imported: {}",
+                ),
+                &[&r.failed.len().to_string(), &failed],
             ));
         }
         self.notice = Some(Notice {
-            text: parts.join("，"),
+            text: parts.join(crate::lang::tr("，", "，", ", ")),
             error: r.added.is_empty() && !r.failed.is_empty(),
         });
         if !r.added.is_empty() {
@@ -92,7 +115,11 @@ impl Arvix {
         cx.spawn(async move |this, cx| {
             let paths: Vec<PathBuf> = if folder {
                 dialog
-                    .set_title("选择包含账单的文件夹")
+                    .set_title(crate::lang::tr(
+                        "选择包含账单的文件夹",
+                        "選擇包含帳單的資料夾",
+                        "Choose a folder of statements",
+                    ))
                     .pick_folder()
                     .await
                     .into_iter()
@@ -100,8 +127,15 @@ impl Arvix {
                     .collect()
             } else {
                 dialog
-                    .set_title("选择要导入的账单（可多选）")
-                    .add_filter("账单表格", &["csv", "xls", "xlsx"])
+                    .set_title(crate::lang::tr(
+                        "选择要导入的账单（可多选）",
+                        "選擇要匯入的帳單（可多選）",
+                        "Choose statements to import",
+                    ))
+                    .add_filter(
+                        crate::lang::tr("账单表格", "帳單表格", "Statements"),
+                        &["csv", "xls", "xlsx"],
+                    )
                     .pick_files()
                     .await
                     .unwrap_or_default()
@@ -144,11 +178,21 @@ impl Arvix {
         {
             pending.guess.preview = rows.into_iter().take(8).collect();
             pending.guess.sure = true;
-            pending.guess.note = "已按你改过的列重新识别，请再核对预览。".into();
+            pending.guess.note = crate::lang::tr(
+                "已按你改过的列重新识别，请再核对预览。",
+                "已按你改過的列重新識別，請再核對預覽。",
+                "Recognized again with the columns you chose. Check the preview.",
+            )
+            .into();
         } else {
             pending.guess.preview.clear();
             pending.guess.sure = false;
-            pending.guess.note = "这组列读不出流水，请继续改。".into();
+            pending.guess.note = crate::lang::tr(
+                "这组列读不出流水，请继续改。",
+                "這組列讀不出流水，請繼續改。",
+                "These columns produced no transactions. Keep adjusting them.",
+            )
+            .into();
         }
     }
 
@@ -162,7 +206,12 @@ impl Arvix {
         }
         if name.is_empty() {
             self.notice = Some(Notice {
-                text: "请填写来源名称，例如招商银行".into(),
+                text: crate::lang::tr(
+                    "请填写来源名称，例如招商银行",
+                    "請填寫來源名稱，例如招商銀行",
+                    "Enter a source name, for example China Merchants Bank",
+                )
+                .into(),
                 error: true,
             });
             return;
@@ -171,7 +220,14 @@ impl Arvix {
         let Some(store) = &self.store else { return };
         if let Err(e) = store.remember(pending.guess.map.clone()) {
             self.notice = Some(Notice {
-                text: format!("保存识别规则失败：{e:#}"),
+                text: crate::lang::fill(
+                    crate::lang::tr(
+                        "保存识别规则失败：{}",
+                        "儲存識別規則失敗：{}",
+                        "Could not save the layout: {}",
+                    ),
+                    &[&crate::lang::show_error(&format!("{e:#}"))],
+                ),
                 error: true,
             });
             return;
@@ -186,9 +242,17 @@ impl Arvix {
         let imported = store.import(std::slice::from_ref(&pending.path));
         self.notice = Some(Notice {
             text: if imported.added.is_empty() {
-                imported.failed.join("；")
+                imported
+                    .failed
+                    .iter()
+                    .map(|msg| crate::lang::show_error(msg))
+                    .collect::<Vec<_>>()
+                    .join(crate::lang::tr("；", "；", "; "))
             } else {
-                format!("已导入 {}", imported.added.join("、"))
+                crate::lang::fill(
+                    crate::lang::tr("已导入 {}", "已匯入 {}", "Imported {}"),
+                    &[&imported.added.join(crate::lang::tr("、", "、", ", "))],
+                )
             },
             error: imported.added.is_empty(),
         });
@@ -216,7 +280,11 @@ impl Arvix {
                         .w(px(88.))
                         .child(r.time.get(..10).unwrap_or(&r.time).to_owned()),
                 )
-                .child(div().w(px(40.)).child(r.raw.clone()))
+                .child(
+                    div()
+                        .w(px(40.))
+                        .child(crate::lang::raw_label(&r.raw).to_owned()),
+                )
                 .child(div().w(px(72.)).child(format::money(r.amount)))
                 .child(
                     widgets::clip(if r.party.is_empty() {
@@ -231,7 +299,7 @@ impl Arvix {
         let col = |i: Option<usize>| {
             i.and_then(|j| map.header.get(j))
                 .cloned()
-                .unwrap_or_else(|| "未识别".into())
+                .unwrap_or_else(|| crate::lang::tr("未识别", "未識別", "Unknown").to_owned())
         };
         Some(
             div()
@@ -247,21 +315,40 @@ impl Arvix {
                     widgets::card(&p)
                         .w(px(560.))
                         .gap(px(8.))
-                        .child(widgets::title(&p, "发现一种新的账单格式"))
+                        .child(widgets::title(
+                            &p,
+                            crate::lang::tr(
+                                "发现一种新的账单格式",
+                                "發現一種新的帳單格式",
+                                "New statement layout",
+                            ),
+                        ))
                         .child(widgets::muted(&p, file, 12.5))
                         .child(widgets::muted(
                             &p,
                             if pending.guess.sure {
-                                pending.guess.note.clone()
+                                crate::lang::show_error(&pending.guess.note)
                             } else {
-                                "请核对预览，并确认来源名称。".into()
+                                crate::lang::tr(
+                                    "请核对预览，并确认来源名称。",
+                                    "請核對預覽，並確認來源名稱。",
+                                    "Check the preview and confirm the source name.",
+                                )
+                                .into()
                             },
                             13.,
                         ))
                         .when(more > 0, |d| {
                             d.child(widgets::muted(
                                 &p,
-                                format!("后面还有 {more} 份需要确认"),
+                                crate::lang::fill(
+                                    crate::lang::tr(
+                                        "后面还有 {} 份需要确认",
+                                        "後面還有 {} 份需要確認",
+                                        "{} more still need confirmation",
+                                    ),
+                                    &[&more.to_string()],
+                                ),
                                 12.5,
                             ))
                         })
@@ -275,7 +362,10 @@ impl Arvix {
                                     widgets::button(
                                         "guess-date",
                                         &p,
-                                        format!("日期：{}", col(Some(map.date))),
+                                        crate::lang::fill(
+                                            crate::lang::tr("日期：{}", "日期：{}", "Date: {}"),
+                                            &[&col(Some(map.date))],
+                                        ),
                                         false,
                                     )
                                     .on_click(tx.click(Act::GuessCol("date"))),
@@ -284,7 +374,10 @@ impl Arvix {
                                     widgets::button(
                                         "guess-amount",
                                         &p,
-                                        format!("金额：{}", col(map.amount.or(map.income))),
+                                        crate::lang::fill(
+                                            crate::lang::tr("金额：{}", "金額：{}", "Amount: {}"),
+                                            &[&col(map.amount.or(map.income))],
+                                        ),
                                         false,
                                     )
                                     .on_click(tx.click(Act::GuessCol("amount"))),
@@ -293,7 +386,10 @@ impl Arvix {
                                     widgets::button(
                                         "guess-party",
                                         &p,
-                                        format!("对方：{}", col(map.party)),
+                                        crate::lang::fill(
+                                            crate::lang::tr("对方：{}", "對方：{}", "Party: {}"),
+                                            &[&col(map.party)],
+                                        ),
                                         false,
                                     )
                                     .on_click(tx.click(Act::GuessCol("party"))),
@@ -302,25 +398,50 @@ impl Arvix {
                                     widgets::button(
                                         "guess-summary",
                                         &p,
-                                        format!("摘要：{}", col(map.summary)),
+                                        crate::lang::fill(
+                                            crate::lang::tr("摘要：{}", "摘要：{}", "Note: {}"),
+                                            &[&col(map.summary)],
+                                        ),
                                         false,
                                     )
                                     .on_click(tx.click(Act::GuessCol("summary"))),
                                 ),
                         )
-                        .child(widgets::muted(&p, "列不对时，点上面的按钮换一列。", 12.5))
+                        .child(widgets::muted(
+                            &p,
+                            crate::lang::tr(
+                                "列不对时，点上面的按钮换一列。",
+                                "列不對時，點上面的按鈕換一列。",
+                                "If a column is wrong, click its button to pick another.",
+                            ),
+                            12.5,
+                        ))
                         .children(rows)
                         .child(
                             div()
                                 .flex()
                                 .gap(px(8.))
                                 .child(
-                                    widgets::button("guess-ok", &p, "按这个结果导入", true)
-                                        .on_click(tx.click(Act::GuessConfirm)),
+                                    widgets::button(
+                                        "guess-ok",
+                                        &p,
+                                        crate::lang::tr(
+                                            "按这个结果导入",
+                                            "按這個結果匯入",
+                                            "Import with this layout",
+                                        ),
+                                        true,
+                                    )
+                                    .on_click(tx.click(Act::GuessConfirm)),
                                 )
                                 .child(
-                                    widgets::button("guess-no", &p, "取消", false)
-                                        .on_click(tx.click(Act::GuessCancel)),
+                                    widgets::button(
+                                        "guess-no",
+                                        &p,
+                                        crate::lang::tr("取消", "取消", "Cancel"),
+                                        false,
+                                    )
+                                    .on_click(tx.click(Act::GuessCancel)),
                                 ),
                         ),
                 )

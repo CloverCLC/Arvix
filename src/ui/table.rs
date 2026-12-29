@@ -101,11 +101,25 @@ impl Arvix {
         self.list = Rc::new(list);
 
         let head = if pending {
-            "全部账期 · 待核对".to_owned()
+            crate::lang::tr(
+                "全部账期 · 待核对",
+                "全部帳期 · 待核對",
+                "All periods · Unmatched",
+            )
+            .to_owned()
         } else if self.search_all && !kw.is_empty() {
-            "全部日期 · 搜索结果".to_owned()
+            crate::lang::tr(
+                "全部日期 · 搜索结果",
+                "全部日期 · 搜尋結果",
+                "All dates · Search results",
+            )
+            .to_owned()
         } else {
-            format!("{} · 流水明细", self.scope_label())
+            format!(
+                "{} · {}",
+                self.scope_label(),
+                crate::lang::tr("流水明细", "流水明細", "Transactions")
+            )
         };
         let mut tools = div().flex().items_center().gap(px(8.));
         if !pending && !kw.is_empty() {
@@ -114,7 +128,11 @@ impl Arvix {
             tools = tools.child(
                 div().occlude().child(
                     Checkbox::new("search-all")
-                        .label("搜索全部日期")
+                        .label(crate::lang::tr(
+                            "搜索全部日期",
+                            "搜尋全部日期",
+                            "Search all dates",
+                        ))
                         .checked(all)
                         .on_click(move |checked: &bool, window, cx| {
                             tx.send(Act::SearchAll(*checked), window, cx)
@@ -129,18 +147,25 @@ impl Arvix {
                 div().occlude().child(
                     Button::new("kind")
                         .outline()
-                        .label(current.map(label).unwrap_or("全部类型"))
+                        .label(current.map(label).unwrap_or(crate::lang::tr(
+                            "全部类型",
+                            "全部類型",
+                            "All types",
+                        )))
                         .dropdown_caret(true)
                         .dropdown_menu(move |mut menu, _, _| {
                             for k in std::iter::once(None).chain(KINDS.iter().map(|k| Some(*k))) {
                                 let tx = tx.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new(k.map(label).unwrap_or("全部类型"))
+                                menu =
+                                    menu.item(
+                                        PopupMenuItem::new(k.map(label).unwrap_or(
+                                            crate::lang::tr("全部类型", "全部類型", "All types"),
+                                        ))
                                         .checked(k == current)
-                                        .on_click(move |_, window, cx| {
-                                            tx.send(Act::Kind(k), window, cx)
-                                        }),
-                                );
+                                        .on_click(
+                                            move |_, window, cx| tx.send(Act::Kind(k), window, cx),
+                                        ),
+                                    );
                             }
                             menu
                         }),
@@ -149,30 +174,47 @@ impl Arvix {
         }
         if self.pick.is_some() || self.kind.is_some() || !self.query.is_empty() {
             tools = tools.child(
-                button("clear-filters", &p, "清除筛选", false)
-                    .on_click(tx.click(Act::ClearFilters)),
+                button(
+                    "clear-filters",
+                    &p,
+                    crate::lang::tr("清除筛选", "清除篩選", "Clear filters"),
+                    false,
+                )
+                .on_click(tx.click(Act::ClearFilters)),
             );
         }
         let summary = if pending {
-            format!(
-                "{count} 条银行记录在平台账期内未找到同日同额的对应流水，暂不计入收支，不代表资金损失。点击日期可查看当天所有来源。"
+            crate::lang::fill(
+                crate::lang::tr(
+                    "{} 条银行记录在平台账期内未找到同日同额的对应流水，暂不计入收支，不代表资金损失。点击日期可查看当天所有来源。",
+                    "{} 條銀行記錄在平台帳期內未找到同日同額的對應流水，暫不計入收支，不代表資金損失。點擊日期可查看當天所有來源。",
+                    "{} bank rows have no matching platform record on the same day and amount. They are left out of totals. Click a date to see every source that day.",
+                ),
+                &[&count.to_string()],
             )
         } else {
-            format!(
-                "{count} 条  /  收入 {}  ·  支出 {}  ·  退款 {}  ·  净额 {} 元",
-                money(sum.inc),
-                money(sum.out),
-                money(sum.back),
-                money(sum.net())
+            crate::lang::fill(
+                crate::lang::tr(
+                    "{} 条  /  收入 {}  ·  支出 {}  ·  退款 {}  ·  净额 {} 元",
+                    "{} 條  /  收入 {}  ·  支出 {}  ·  退款 {}  ·  淨額 {} 元",
+                    "{} rows  /  Income {}  ·  Expense {}  ·  Refund {}  ·  Net {}",
+                ),
+                &[
+                    &count.to_string(),
+                    &money(sum.inc),
+                    &money(sum.out),
+                    &money(sum.back),
+                    &money(sum.net()),
+                ],
             )
         };
         let header = columns(
             [
-                "日期 / 时间",
-                "来源",
-                "对方 / 说明",
-                "分类 / 支付方式",
-                "金额（元）",
+                crate::lang::tr("日期 / 时间", "日期 / 時間", "Date / time"),
+                crate::lang::tr("来源", "來源", "Source"),
+                crate::lang::tr("对方 / 说明", "對方 / 說明", "Party / note"),
+                crate::lang::tr("分类 / 支付方式", "分類 / 支付方式", "Category / method"),
+                crate::lang::tr("金额（元）", "金額（元）", "Amount (CNY)"),
             ]
             .map(|n| div().flex().flex_col().child(n)),
         )
@@ -187,7 +229,15 @@ impl Arvix {
                 .py(px(30.))
                 .flex()
                 .justify_center()
-                .child(muted(&p, "没有符合条件的流水", 13.))
+                .child(muted(
+                    &p,
+                    crate::lang::tr(
+                        "没有符合条件的流水",
+                        "沒有符合條件的流水",
+                        "No matching transactions",
+                    ),
+                    13.,
+                ))
                 .into_any_element()
         } else {
             let key = format!(
@@ -245,8 +295,12 @@ impl Arvix {
                     .child(muted(&p, summary, 13.).min_w_0())
                     .when_some(self.pick.as_ref(), |d, f| {
                         d.child(
-                            link("unpick", &p, format!("{} ×", f.name))
-                                .on_click(tx.click(Act::Pick(None))),
+                            link(
+                                "unpick",
+                                &p,
+                                format!("{} ×", crate::lang::group_label(&f.name, f.by_source)),
+                            )
+                            .on_click(tx.click(Act::Pick(None))),
                         )
                     }),
             )
@@ -270,7 +324,8 @@ impl Arvix {
             "退款" => ("+", p.refund),
             _ => ("", p.muted),
         };
-        let note: Vec<&str> = [label(r.kind), &r.status, &r.reason]
+        let reason = crate::lang::reason(&r.reason);
+        let note: Vec<&str> = [label(r.kind), &r.status, reason.as_str()]
             .into_iter()
             .filter(|s| !s.is_empty())
             .collect();
@@ -282,8 +337,22 @@ impl Arvix {
             .unwrap_or("");
         let date = r.time[..10].to_owned();
         let hint = format!(
-            "{} · {}\n{}\n{}\n来源文件：{file} 第 {} 行",
-            r.time, r.src, who, desc, r.line
+            "{}",
+            crate::lang::fill(
+                crate::lang::tr(
+                    "{} · {}\n{}\n{}\n来源文件：{} 第 {} 行",
+                    "{} · {}\n{}\n{}\n來源檔案：{} 第 {} 列",
+                    "{} · {}\n{}\n{}\nFile: {} line {}",
+                ),
+                &[
+                    &r.time,
+                    crate::lang::src_label(&r.src),
+                    &who,
+                    desc,
+                    file,
+                    &r.line.to_string(),
+                ],
+            )
         );
         columns([
             div()
@@ -293,7 +362,11 @@ impl Arvix {
                     div().flex().child(
                         link(("date", idx), &p, date.clone())
                             .text_size(px(13.5))
-                            .tooltip(tip("在日历中查看这一天"))
+                            .tooltip(tip(crate::lang::tr(
+                                "在日历中查看这一天",
+                                "在日曆中查看這一天",
+                                "Show this day on the calendar",
+                            )))
                             .on_click(tx.click(Act::Day(date))),
                     ),
                 )
@@ -303,9 +376,17 @@ impl Arvix {
                         .text_color(p.muted)
                         .child(r.time.get(11..).unwrap_or("").to_owned()),
                 ),
-            two_lines(&p, r.src.clone(), r.raw.clone()),
+            two_lines(
+                &p,
+                crate::lang::src_label(&r.src).to_owned(),
+                crate::lang::raw_label(&r.raw).to_owned(),
+            ),
             two_lines(&p, who, desc.to_owned()),
-            two_lines(&p, r.cat.clone(), method.to_owned()),
+            two_lines(
+                &p,
+                crate::lang::cat_label(&r.cat).to_owned(),
+                method.to_owned(),
+            ),
             div()
                 .flex()
                 .flex_col()

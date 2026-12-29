@@ -1,6 +1,6 @@
 //! Money formatting and per-day/per-category aggregation helpers.
 
-use crate::ledger::{self, Row};
+use crate::ledger::Row;
 
 pub(super) fn money(c: i64) -> String {
     let abs = c.unsigned_abs();
@@ -25,8 +25,10 @@ pub(super) fn trim(s: String) -> String {
 
 pub(super) fn short(c: i64) -> String {
     let y = c as f64 / 100.0;
-    if y.abs() >= 10000.0 {
-        trim(format!("{:.2}", y / 10000.0)) + "万"
+    if crate::lang::tr("万", "萬", "") == "" && y.abs() >= 1000.0 {
+        trim(format!("{:.1}", y / 1000.0)) + "k"
+    } else if y.abs() >= 10000.0 {
+        trim(format!("{:.2}", y / 10000.0)) + crate::lang::tr("万", "萬", "")
     } else if y.abs() >= 1000.0 {
         format!("{y:.0}")
     } else {
@@ -35,21 +37,11 @@ pub(super) fn short(c: i64) -> String {
 }
 
 pub(super) fn label(kind: &str) -> &str {
-    match kind {
-        "重复" => "银行配对",
-        "不计" => "其他不计",
-        "待核" => "待核对",
-        "划转" => "资金划转",
-        k => k,
-    }
+    crate::lang::kind_label(kind)
 }
 
 pub(super) fn src_short(src: &str) -> &str {
-    match src {
-        s if s == ledger::BANK => "工行",
-        s if s == ledger::CCB => "建行",
-        s => s,
-    }
+    crate::lang::src_short(src)
 }
 
 #[derive(Default, Clone, Copy)]
@@ -91,12 +83,20 @@ impl Sum {
 
 pub(super) fn tip(key: &str, s: &Sum) -> String {
     format!(
-        "{key}\n收入 {}\n支出 {}\n退款 {}\n净额 {}\n共 {} 条流水",
-        money(s.inc),
-        money(s.out),
-        money(s.back),
-        money(s.net()),
-        s.n
+        "{key}\n{}",
+        format!(
+            "{}",
+            crate::lang::tr(
+                "收入 {}\n支出 {}\n退款 {}\n净额 {}\n共 {} 条流水",
+                "收入 {}\n支出 {}\n退款 {}\n淨額 {}\n共 {} 條流水",
+                "Income {}\nExpense {}\nRefund {}\nNet {}\n{} transactions",
+            )
+        )
+        .replacen("{}", &money(s.inc), 1)
+        .replacen("{}", &money(s.out), 1)
+        .replacen("{}", &money(s.back), 1)
+        .replacen("{}", &money(s.net()), 1)
+        .replacen("{}", &s.n.to_string(), 1)
     )
 }
 
