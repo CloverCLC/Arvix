@@ -12,7 +12,10 @@ if (-not $Version) {
 }
 if (-not $OutDir) {
     $OutDir = Join-Path (Get-Location) "dist"
+} elseif (-not [IO.Path]::IsPathRooted($OutDir)) {
+    $OutDir = Join-Path (Get-Location) $OutDir
 }
+$OutDir = [IO.Path]::GetFullPath($OutDir)
 
 $exe = Join-Path (Get-Location) "target\release\arvix.exe"
 if (-not (Test-Path $exe)) {
