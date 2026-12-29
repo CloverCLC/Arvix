@@ -83,6 +83,7 @@ enum Act {
     Source(Option<String>),
     GuessConfirm,
     GuessCancel,
+    GuessCol(&'static str),
     SearchAll(bool),
     ClearFilters,
     Import,
@@ -600,9 +601,46 @@ impl Arvix {
             }
             Act::Dismiss => self.notice = None,
             Act::GuessCancel => self.pending.clear(),
+            Act::GuessCol(field) => self.cycle_guess(field),
             Act::GuessConfirm => self.confirm_guess(window, cx),
         }
         cx.notify();
+    }
+
+    fn cycle_guess(&mut self, field: &str) {
+        let Some(pending) = self.pending.first_mut() else {
+            return;
+        };
+        let n = pending.guess.map.header.len();
+        if n == 0 {
+            return;
+        }
+        let next = |cur: Option<usize>| Some(cur.map_or(0, |i| (i + 1) % n));
+        let map = &mut pending.guess.map;
+        match field {
+            "date" => map.date = (map.date + 1) % n,
+            "amount" => {
+                map.amount = next(map.amount);
+                map.income = None;
+                map.expense = None;
+            }
+            "party" => map.party = next(map.party),
+            "summary" => map.summary = next(map.summary),
+            _ => {}
+        }
+        let path = pending.path.clone();
+        let map = pending.guess.map.clone();
+        if let Ok(table) = ledger::decode(&path)
+            && let Ok(rows) = crate::guess::apply(&table, &map, 0)
+        {
+            pending.guess.preview = rows.into_iter().take(8).collect();
+            pending.guess.sure = true;
+            pending.guess.note = "已按你改过的列重新识别，请再核对预览。".into();
+        } else {
+            pending.guess.preview.clear();
+            pending.guess.sure = false;
+            pending.guess.note = "这组列读不出流水，请继续改。".into();
+        }
     }
 
     fn confirm_guess(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -958,17 +996,49 @@ impl Arvix {
                             d.child(widgets::muted(&p, format!("后面还有 {more} 份需要确认"), 12.5))
                         })
                         .child(gpui_component::input::Input::new(&self.source_name).h(px(34.)))
-                        .child(widgets::muted(
-                            &p,
-                            format!(
-                                "日期列：{}　金额列：{}　对方列：{}　摘要列：{}",
-                                col(Some(map.date)),
-                                col(map.amount.or(map.income)),
-                                col(map.party),
-                                col(map.summary)
-                            ),
-                            12.5,
-                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(8.))
+                                .child(
+                                    widgets::button(
+                                        "guess-date",
+                                        &p,
+                                        format!("日期：{}", col(Some(map.date))),
+                                        false,
+                                    )
+                                    .on_click(tx.click(Act::GuessCol("date"))),
+                                )
+                                .child(
+                                    widgets::button(
+                                        "guess-amount",
+                                        &p,
+                                        format!("金额：{}", col(map.amount.or(map.income))),
+                                        false,
+                                    )
+                                    .on_click(tx.click(Act::GuessCol("amount"))),
+                                )
+                                .child(
+                                    widgets::button(
+                                        "guess-party",
+                                        &p,
+                                        format!("对方：{}", col(map.party)),
+                                        false,
+                                    )
+                                    .on_click(tx.click(Act::GuessCol("party"))),
+                                )
+                                .child(
+                                    widgets::button(
+                                        "guess-summary",
+                                        &p,
+                                        format!("摘要：{}", col(map.summary)),
+                                        false,
+                                    )
+                                    .on_click(tx.click(Act::GuessCol("summary"))),
+                                ),
+                        )
+                        .child(widgets::muted(&p, "列不对时，点上面的按钮换一列。", 12.5))
                         .children(rows)
                         .child(
                             div()
